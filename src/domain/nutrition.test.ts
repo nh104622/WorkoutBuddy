@@ -144,13 +144,29 @@ describe('nutrition domain', () => {
       { id: 'd4', date: '2026-10-12', mealType: 'Snack', calories: 300, protein: 10, carbs: 20, fats: 8 },
     ];
 
-    expect(getNutritionAdherenceSummary(entries, profile, 150)).toEqual({
+    expect(getNutritionAdherenceSummary(entries, profile, 150, 7, '2026-10-12')).toEqual({
       averageCalories: 683.3,
       targetCalories: 2235,
       adherence: 31,
       daysTracked: 3,
       isOnTrack: false,
     });
+
+  });
+
+  it('excludes future meals and entries outside the requested window', () => {
+    const profile = normalizeNutritionProfile(null);
+    const entry = (date: string, calories: number): FoodEntry => ({
+      id: date, date, mealType: 'Lunch', calories, protein: 0, carbs: 0, fats: 0,
+    });
+    const result = getNutritionAdherenceSummary([
+      entry('2026-10-05', 200),
+      entry('2026-10-06', 400),
+      entry('2026-10-12', 800),
+      entry('2026-10-13', 1000),
+    ], profile, 0, 7, '2026-10-12');
+    expect(result.daysTracked).toBe(2);
+    expect(result.averageCalories).toBe(600);
   });
 
   it('normalizes profile input so onboarding values remain safe and usable', () => {

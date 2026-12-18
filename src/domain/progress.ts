@@ -98,6 +98,10 @@ export function detectPersonalRecords(
     }
   }
 
+  return findRecords(best, session);
+}
+
+function findRecords(best: Map<string, number>, session: WorkoutSession): PersonalRecord[] {
   const records = new Map<string, PersonalRecord>();
   for (const exercise of session.exercises) {
     const key = normalizeName(exercise.name);
@@ -118,10 +122,20 @@ export function detectPersonalRecords(
 
 export function countPersonalRecords(sessions: WorkoutSession[]): number {
   const ordered = [...sessions].sort((left, right) => left.date.localeCompare(right.date));
-  return ordered.reduce(
-    (total, session, index) => total + detectPersonalRecords(ordered.slice(0, index), session).length,
-    0,
-  );
+  const best = new Map<string, number>();
+  const seenIds = new Set<string>();
+  let total = 0;
+  ordered.forEach((session, index) => {
+    total += seenIds.has(session.id)
+      ? detectPersonalRecords(ordered.slice(0, index), session).length
+      : findRecords(best, session).length;
+    for (const exercise of session.exercises) {
+      const key = normalizeName(exercise.name);
+      best.set(key, Math.max(best.get(key) ?? 0, exercise.weight));
+    }
+    seenIds.add(session.id);
+  });
+  return total;
 }
 
 export function getLevelProgress(xp: number): LevelProgress {

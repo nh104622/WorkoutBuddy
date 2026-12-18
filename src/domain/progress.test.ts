@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   detectPersonalRecords,
+  countPersonalRecords,
   getLevelProgress,
   getProgressSummary,
   getWeekStreak,
@@ -48,6 +49,14 @@ describe('progress and rewards', () => {
       { exerciseName: 'Bench Press', weight: 105, previousWeight: 100 },
     ]);
     expect(detectPersonalRecords([first], session('c', '2026-10-07', 100))).toEqual([]);
+  });
+
+  it('counts records per exercise and excludes earlier entries with the same session id', () => {
+    const first = session('a', '2026-10-05', 100);
+    const repeat = session('a', '2026-10-06', 110);
+    const next = session('b', '2026-10-07', 120);
+    next.exercises.push({ ...next.exercises[0], id: 'b-2', name: ' BENCH PRESS ', weight: 125 });
+    expect(countPersonalRecords([next, repeat, first])).toBe(1);
   });
 
   it('levels up with quadratic XP thresholds', () => {

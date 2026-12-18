@@ -1,3 +1,7 @@
+import { LocalDate } from '@js-joda/core';
+
+import { formatTodayIsoDate } from '../lib/date-utils';
+
 export type MealType = 'Breakfast' | 'Lunch' | 'Dinner' | 'Snack';
 export type Sex = 'male' | 'female';
 export type NutritionGoal = 'fat-loss' | 'maintenance' | 'muscle-gain';
@@ -185,24 +189,18 @@ export function getNutritionAdherenceSummary(
   profile: NutritionProfile,
   workoutCaloriesBurned: number = 0,
   days: number = 7,
+  today: string = formatTodayIsoDate(),
 ): NutritionAdherenceSummary {
   const targetCalories = calculateDailyCalorieTarget(profile, workoutCaloriesBurned);
-
-  const cutoffDate = new Date();
-  cutoffDate.setUTCDate(cutoffDate.getUTCDate() - (days - 1));
-  cutoffDate.setUTCHours(0, 0, 0, 0);
-
-  const recentEntries = [...entries]
-    .filter((entry) => {
-      const entryDate = new Date(`${entry.date}T00:00:00Z`);
-      return entryDate >= cutoffDate;
-    })
-    .sort((left, right) => left.date.localeCompare(right.date));
-
-  const uniqueDates = [...new Set(recentEntries.map((entry) => entry.date))];
-  const dailyCalories = uniqueDates.map((date) => summarizeNutritionForDate(recentEntries, date).calories);
-  const averageCalories = dailyCalories.length > 0
-    ? Number((dailyCalories.reduce((sum, value) => sum + value, 0) / dailyCalories.length).toFixed(1))
+  const cutoffDate = LocalDate.parse(today).minusDays(Math.max(1, Math.floor(days)) - 1).toString();
+  const caloriesByDate = new Map<string, number>();
+  for (const entry of entries) {
+    if (entry.date >= cutoffDate && entry.date <= today) {
+      caloriesByDate.set(entry.date, (caloriesByDate.get(entry.date) ?? 0) + entry.calories);
+    }
+  }
+  const averageCalories = caloriesByDate.size > 0
+    ? Number(([...caloriesByDate.values()].reduce((sum, value) => sum + value, 0) / caloriesByDate.size).toFixed(1))
     : 0;
 
   const adherence = averageCalories === 0 ? 0 : Math.min(100, Math.round((averageCalories / targetCalories) * 100));
@@ -211,7 +209,7 @@ export function getNutritionAdherenceSummary(
     averageCalories,
     targetCalories,
     adherence,
-    daysTracked: uniqueDates.length,
+    daysTracked: caloriesByDate.size,
     isOnTrack: adherence >= 90 && adherence <= 110,
   };
 }
