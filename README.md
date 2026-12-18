@@ -1,0 +1,140 @@
+# Workout Buddy
+
+Workout Buddy is a mobile-first fitness app designed around adaptive workouts, split planning, and progression tracking. The current MVP focuses on a clean, offline-friendly structure using Expo + React Native + TypeScript, with the domain logic separated from the UI so it stays testable and extensible.
+
+## Stack
+
+- React Native + Expo + TypeScript
+- Expo Router for navigation
+- Vitest for unit tests
+- Local-first domain logic for workout planning
+
+## App experience
+
+The mobile app groups daily check-ins, workouts, nutrition, and progress into four bottom tabs. Profile, routine, account, theme, and language preferences are kept outside the main navigation. New users can create an account or continue offline, choose a starting routine, and optionally set exercise targets; setup can be skipped. The interface follows the device's light/dark appearance by default and currently supports English and Spanish, with an in-app override for both.
+
+Routine days and exercises can be expanded to edit their targets; use a day's edit icon to jump straight to its exercises. Exercise, set, and rep selectors open as scrollable menus over the page. Sets and reps selectors offer 1–8 sets and 1–30 reps; existing saved values outside those ranges remain unchanged unless replaced. Workout logging supports multiple exercises, with collapsed cards showing their targets. The home screen summarizes training days toward the routine goal, sessions, and lifted volume for the current Monday-to-Sunday week. Progress includes four weeks of session counts and lifted volume (sets × reps × weight, excluding cardio), plus each exercise's latest, best, and change from its first logged weight. Meals can be logged and reviewed for a selected date using the calendar.
+
+## Why this architecture
+
+1. Mobile-first UX: the app is designed for quick workout logging and routine planning on a phone.
+2. Offline-first: workout, nutrition, profile, routine, weight, and measurement data is stored on the device with AsyncStorage.
+3. Testable domain: the recommendation engine and progress calculations are kept independent from the view layer.
+4. A small ASP.NET Core API provides the online layer while the app remains usable offline.
+
+## Backend status
+
+WorkoutBuddy uses an ASP.NET Core API with SQL Server for optional accounts and cross-device data sync. Workouts, nutrition, measurements, profile, and routine remain cached on the device so logging and recommendations continue offline. Changes sync when saved and retry on app foreground; sync can also be triggered manually from Account & sync. Authentication tokens are stored with Expo SecureStore. The exercise catalog is bundled locally and does not require network access.
+
+### Run the backend locally
+
+Prerequisites: .NET 10 SDK and SQL Server (LocalDB, Developer Edition, or a hosted SQL Server/Azure SQL instance). Docker is optional; it is one way to run SQL Server locally, not a requirement for the API or app.
+
+1. Configure the API database connection string and JWT signing key as .NET user secrets (never commit these values):
+
+   ```powershell
+   dotnet user-secrets init --project backend\WorkoutBuddy.Api
+   dotnet user-secrets set "ConnectionStrings:DefaultConnection" "Server=(localdb)\MSSQLLocalDB;Database=WorkoutBuddy;Trusted_Connection=True;MultipleActiveResultSets=true;TrustServerCertificate=True" --project backend\WorkoutBuddy.Api
+   dotnet user-secrets set "Jwt:SigningKey" "<generate-a-random-secret-at-least-32-bytes>" --project backend\WorkoutBuddy.Api
+   ```
+
+   For hosted SQL Server, replace the LocalDB connection string with the provider's connection string. Use environment variables or a secret manager in production.
+2. Apply the EF Core schema and start the API:
+
+   ```powershell
+   dotnet tool restore
+   dotnet ef database update --project backend\WorkoutBuddy.Api
+   dotnet run --project backend\WorkoutBuddy.Api
+   ```
+
+3. Copy [.env.example](./.env.example) to `.env` and set `EXPO_PUBLIC_API_URL`. Use `http://localhost:5268` for iOS Simulator; Android Emulator uses `http://10.0.2.2:5268`. A physical phone must use the development computer's LAN IP and be on the same network.
+4. Restart Expo. Register/sign in from Account & sync. The API health endpoint is `GET /health`.
+
+The API uses ASP.NET Core Identity for password hashing and account management, short-lived signed access tokens, and rotating, revocable refresh tokens. SQL Server stores Identity accounts, refresh sessions, and per-user sync snapshots. Do not expose the API over plain HTTP outside local development; use HTTPS and secret-manager configuration when hosting it.
+
+Email confirmation and password-reset email delivery are not wired up yet. Add an email provider and recovery flow before treating self-service accounts as production-ready.
+
+Sync merges activity records by ID so entries created offline on multiple devices are retained. Profile and routine use last-write-wins timestamps. The current app has no delete/edit flows for logged activity; add tombstones before implementing deletions so they can sync safely.
+
+## Exercise catalog
+
+WorkoutBuddy bundles the [Free Exercise DB](https://github.com/yuhonas/free-exercise-db) for offline exercise search and workout suggestions. The bundled snapshot contains 876 exercise records (dataset revision `f00c92c7dcf1216a928a52c3706c7ce8e2f71ed5`) with target muscles, equipment, difficulty, and instructions. The dataset is released under the [Unlicense](./src/data/UNLICENSE.md). Images are not bundled. WorkoutBuddy selects exercises from this catalog locally; it does not fetch recommendations from a remote service.
+
+## MVP goals
+
+- Plan a weekly split and get workout recommendations based on completed sessions.
+- Search the bundled exercise catalog and log workouts, nutrition, weight, and measurements offline.
+- Track progression and keep profile and routine data on-device.
+- Optionally sign in to the WorkoutBuddy API and sync tracked data across devices.
+- Keep domain logic modular and testable independently from the UI.
+
+## Project structure
+
+```text
+workoutbuddy/
+├── src/
+│   ├── app/
+│   │   ├── _layout.tsx
+│   │   ├── account.tsx
+│   │   ├── exercises.tsx
+│   │   └── index.tsx
+│   ├── lib/
+│   │   ├── fitness-data.ts
+│   │   ├── api-client.ts
+│   │   ├── storage.ts
+│   │   └── sync-service.ts
+│   ├── domain/
+│   │   ├── exercises.ts
+│   │   ├── workout.ts
+│   │   └── workout.test.ts
+│   └── data/
+│       ├── exercises.json
+│       └── UNLICENSE.md
+├── backend/
+│   └── WorkoutBuddy.Api/
+│       ├── Data/
+│       ├── Migrations/
+│       ├── Models/
+│       ├── Services/
+│       ├── Program.cs
+│       └── WorkoutBuddy.Api.csproj
+├── App.tsx
+├── app.json
+├── dotnet-tools.json
+├── package.json
+├── README.md
+└── tsconfig.json
+```
+
+## Run locally
+
+```bash
+npm install
+npm test
+npm run typecheck
+npm start
+```
+
+### Run on an Android emulator
+
+This project uses Expo SDK 57, so it needs a matching development build rather than the installed Expo Go app.
+
+Build and install the development app the first time:
+
+```bash
+npx expo run:android --device Pixel_8
+```
+
+For subsequent runs, start Metro in development-client mode and press `a` to open the emulator:
+
+```bash
+npx expo start --dev-client --lan
+```
+
+If port 8081 is already in use, start Metro on another port, for example `npx expo start --dev-client --lan --port 8082`.
+
+## Potential next steps
+
+- Add deletion tombstones and explicit conflict resolution before supporting edit/delete operations on synced records.
+- Add password reset with an email delivery provider.
+- Consider fetching new exercise catalog revisions in the background while keeping the bundled catalog as the offline fallback.
