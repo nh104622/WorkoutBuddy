@@ -51,6 +51,18 @@ builder.Services
             ClockSkew = TimeSpan.FromSeconds(30),
             NameClaimType = ClaimTypes.NameIdentifier,
         };
+        options.Events = new JwtBearerEvents
+        {
+            OnTokenValidated = async context =>
+            {
+                var userId = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+                var db = context.HttpContext.RequestServices.GetRequiredService<WorkoutBuddyDbContext>();
+                if (userId is null || !await db.Users.AnyAsync(user => user.Id == userId, context.HttpContext.RequestAborted))
+                {
+                    context.Fail("The account no longer exists.");
+                }
+            },
+        };
     });
 builder.Services.AddAuthorization();
 builder.Services.AddScoped<TokenService>();
@@ -197,6 +209,37 @@ app.MapGet("/api/account/me", (ClaimsPrincipal principal) =>
         : Results.Ok(new { id = userId, email });
 }).RequireAuthorization();
 
+app.MapPost("/api/account/delete", async (
+    DeleteAccountRequest? request,
+    ClaimsPrincipal principal,
+    UserManager<IdentityUser> userManager,
+    SignInManager<IdentityUser> signInManager) =>
+{
+    if (request is null || string.IsNullOrEmpty(request.Password) || request.Password.Length > 128)
+    {
+        return Results.BadRequest(new { message = "A valid password is required." });
+    }
+
+    var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier);
+    if (userId is null) return Results.Unauthorized();
+    var user = await userManager.FindByIdAsync(userId);
+    if (user is null) return Results.Unauthorized();
+    var passwordResult = await signInManager.CheckPasswordSignInAsync(user, request.Password, lockoutOnFailure: true);
+    if (!passwordResult.Succeeded)
+    {
+        return Results.BadRequest(new { message = "Unable to verify your password. Check it and try again." });
+    }
+
+    var result = await userManager.DeleteAsync(user);
+    if (!result.Succeeded)
+    {
+        throw new InvalidOperationException("The account could not be deleted.");
+    }
+    return Results.NoContent();
+}).RequireAuthorization().RequireRateLimiting("auth")
+    .WithName("DeleteAccount")
+    .WithSummary("Delete the authenticated account and its synced data");
+
 app.MapPost("/api/sync", async (
     SyncPayload? payload,
     ClaimsPrincipal principal,
@@ -259,6 +302,8 @@ app.MapGet("/api/sync/pages", async (
 app.Run();
 
 public sealed record RegisterRequest(string Email, string Password);
+/// <summary>Confirms the current password before account deletion.</summary>
+public sealed record DeleteAccountRequest(string Password);
 public sealed record LoginRequest(string Email, string Password);
 public sealed record RefreshRequest(string RefreshToken);
 public sealed record LogoutRequest(string RefreshToken);

@@ -31,3 +31,12 @@ GET {{WorkoutBuddy.Api_HostAddress}}/api/sync/pages?offset=0
 Authorization: Bearer {{accessToken}}
 
 ###
+
+# Irreversibly deletes the authenticated account and its synced data.
+POST {{WorkoutBuddy.Api_HostAddress}}/api/account/delete
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"password":"replace-with-current-password"}
+
+###
