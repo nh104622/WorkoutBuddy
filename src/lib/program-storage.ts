@@ -6,9 +6,7 @@ import {
 } from '../domain/training-program';
 import {
   getStoredValue,
-  saveStoredValue,
-  saveSyncPreferenceTimestamp,
-  setSyncPreferenceTimestamp,
+  savePreferenceValues,
 } from './storage';
 
 const STORAGE_KEY = 'fitflow.workout-program';
@@ -18,14 +16,9 @@ export async function getStoredWorkoutProgram(routine: MuscleGroup[]): Promise<W
   return isWorkoutProgram(stored) ? stored : createProgramFromRoutine(routine);
 }
 
-export async function saveWorkoutProgram(program: WorkoutProgram, updatedAt?: string): Promise<void> {
+export async function saveWorkoutProgram(program: WorkoutProgram): Promise<void> {
   if (!isWorkoutProgram(program)) {
     throw new Error('Cannot save an invalid workout program.');
   }
-  await saveStoredValue(STORAGE_KEY, program, updatedAt ? 'sync' : 'local');
-  if (updatedAt) {
-    await saveSyncPreferenceTimestamp('routine', updatedAt);
-  } else {
-    await setSyncPreferenceTimestamp('routine');
-  }
+  await savePreferenceValues('routine', [[STORAGE_KEY, program]]);
 }

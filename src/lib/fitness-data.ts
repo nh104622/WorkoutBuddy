@@ -8,14 +8,13 @@ import type {
 import type { WorkoutProgram } from '../domain/training-program';
 import { weightFromKilograms } from '../domain/units';
 import { getStoredFoodEntries } from './nutrition-storage';
-import { getStoredNutritionProfile, saveNutritionProfile } from './profile-storage';
+import { getStoredNutritionProfile } from './profile-storage';
 import { getStoredBodyMeasurements } from './measurement-storage';
 import { getStoredWeightEntries } from './weight-storage';
 import { getStoredWorkoutSessions } from './workout-storage';
-import { getStoredRoutine, saveRoutine } from './routine-storage';
-import { getStoredWorkoutProgram, saveWorkoutProgram } from './program-storage';
-import { saveWorkoutTargets } from './workout-target-storage';
-import { mergeStoredArrayItems } from './storage';
+import { getStoredRoutine } from './routine-storage';
+import { getStoredWorkoutProgram } from './program-storage';
+import { mergeStoredArrayItems, savePreferenceValues } from './storage';
 
 export type FitnessData = {
   sessions: WorkoutSession[];
@@ -51,16 +50,20 @@ export async function saveFitnessData(
     mergeStoredArrayItems('fitflow.weight-entries', data.weightEntries, 'Unable to read stored weight entries', accountId),
     mergeStoredArrayItems('fitflow.body-measurements', data.measurements, 'Unable to read stored body measurements', accountId),
     mergeStoredArrayItems('fitflow.food-entries', data.foodEntries, 'Unable to read stored food entries', accountId),
-    saveNutritionProfile(data.profile, preferenceTimestamps.profileUpdatedAt),
-    saveRoutine(data.routine, preferenceTimestamps.routineUpdatedAt),
-    saveWorkoutProgram(data.program, preferenceTimestamps.routineUpdatedAt),
-    saveWorkoutTargets(data.program.exercises.map((exercise) => ({
+    savePreferenceValues('profile', [['fitflow.nutrition-profile', data.profile]], {
+      updatedAt: preferenceTimestamps.profileUpdatedAt, accountId,
+    }),
+    savePreferenceValues('routine', [
+      ['fitflow.routine', data.routine],
+      ['fitflow.workout-program', data.program],
+      ['fitflow.workout-targets', data.program.exercises.map((exercise) => ({
       day: exercise.muscleGroup,
       dayId: exercise.dayId,
       exerciseName: exercise.exerciseName,
       sets: exercise.sets,
       reps: exercise.reps,
       weight: weightFromKilograms(exercise.weightKg, 'lb'),
-    })), 'sync'),
+      }))],
+    ], { updatedAt: preferenceTimestamps.routineUpdatedAt, accountId }),
   ]);
 }

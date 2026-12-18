@@ -1,8 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { normalizeNutritionProfile } from '../domain/nutrition';
+import { createProgramFromRoutine } from '../domain/training-program';
+import { saveFitnessData } from './fitness-data';
 import { addBodyMeasurementEntry } from './measurement-storage';
 import { addFoodEntry } from './nutrition-storage';
-import { activateAccountStorageScope, addStoredArrayItem, initializeStorageScope, mergeStoredArrayItems } from './storage';
+import {
+  activateAccountStorageScope, addStoredArrayItem, initializeStorageScope,
+  mergeStoredArrayItems, savePreferenceValues,
+} from './storage';
 import { subscribeToLocalDataChanges } from './data-change-events';
 import { addWeightEntry } from './weight-storage';
 import { addWorkoutSession } from './workout-storage';
@@ -91,6 +97,88 @@ describe('fitness storage', () => {
       'The active account changed during sync',
     );
     expect(storage.values.has('history.account.user-2')).toBe(false);
+  });
+
+  it.each(['profile', 'routine'] as const)('does not replace a newer %s edit with stale sync data', async (preference) => {
+    await activateAccountStorageScope('user-1');
+    const key = preference === 'profile' ? 'fitflow.nutrition-profile' : 'fitflow.workout-program';
+    const local = { value: 'local' };
+    const stale = { value: 'stale' };
+    await savePreferenceValues(preference, [[key, local]]);
+    const written = await savePreferenceValues(preference, [[key, stale]], {
+      updatedAt: '2020-01-01T00:00:00.000Z', accountId: 'user-1',
+    });
+    expect(written).toBe(false);
+    expect(JSON.parse(storage.values.get(`${key}.account.user-1`) ?? 'null')).toEqual(local);
+  });
+
+  it.each(['sync-first', 'local-first'])('serializes a local edit against a sync write (%s)', async (order) => {
+    await activateAccountStorageScope('user-1');
+    const key = 'fitflow.nutrition-profile';
+    const sync = () => savePreferenceValues('profile', [[key, { value: 'server' }]], {
+      updatedAt: '2020-01-01T00:00:00.000Z', accountId: 'user-1',
+    });
+    const local = () => savePreferenceValues('profile', [[key, { value: 'local' }]]);
+    await Promise.all(order === 'sync-first' ? [sync(), local()] : [local(), sync()]);
+    expect(JSON.parse(storage.values.get(`${key}.account.user-1`) ?? 'null')).toEqual({ value: 'local' });
+  });
+
+    it('keeps local preferences when a sync timestamp matches exactly', async () => {
+      await activateAccountStorageScope('user-1');
+      const key = 'fitflow.nutrition-profile';
+      await savePreferenceValues('profile', [[key, { value: 'local' }]]);
+      const timestamp = storage.values.get('fitflow.sync.profile-updated-at.account.user-1');
+      expect(timestamp).toBeDefined();
+      const written = await savePreferenceValues('profile', [[key, { value: 'server' }]], {
+        updatedAt: timestamp!, accountId: 'user-1',
+      });
+      expect(written).toBe(false);
+      expect(JSON.parse(storage.values.get(`${key}.account.user-1`) ?? 'null')).toEqual({ value: 'local' });
+    });
+
+    it('keeps routine, program and targets together when a newer edit exists', async () => {
+      await activateAccountStorageScope('user-1');
+      await savePreferenceValues('routine', [['fitflow.workout-program', { value: 'local' }]]);
+      const written = await savePreferenceValues('routine', [
+        ['fitflow.routine', ['Back']],
+        ['fitflow.workout-program', { value: 'server' }],
+        ['fitflow.workout-targets', [{ value: 'server' }]],
+      ], { updatedAt: '2020-01-01T00:00:00Z', accountId: 'user-1' });
+      expect(written).toBe(false);
+      expect(storage.values.has('fitflow.routine.account.user-1')).toBe(false);
+      expect(storage.values.has('fitflow.workout-targets.account.user-1')).toBe(false);
+      expect(JSON.parse(storage.values.get('fitflow.workout-program.account.user-1') ?? 'null')).toEqual({ value: 'local' });
+    });
+
+    it('preserves edits made after the sync snapshot was read', async () => {
+      await activateAccountStorageScope('user-1');
+      const localProfile = normalizeNutritionProfile({ age: 45 });
+      const localProgram = createProgramFromRoutine(['Legs', 'Back']);
+      await savePreferenceValues('profile', [['fitflow.nutrition-profile', localProfile]]);
+      await savePreferenceValues('routine', [
+        ['fitflow.routine', ['Legs', 'Back']],
+        ['fitflow.workout-program', localProgram],
+        ['fitflow.workout-targets', [{ exerciseName: 'Local' }]],
+      ]);
+      await saveFitnessData({
+        sessions: [], weightEntries: [], measurements: [], foodEntries: [],
+        profile: normalizeNutritionProfile({ age: 20 }),
+        routine: ['Chest', 'Back'],
+        program: createProgramFromRoutine(['Chest', 'Back']),
+      }, {
+        profileUpdatedAt: '2020-01-01T00:00:00Z',
+        routineUpdatedAt: '2020-01-01T00:00:00Z',
+      }, 'user-1');
+      expect(JSON.parse(storage.values.get('fitflow.nutrition-profile.account.user-1') ?? 'null')).toEqual(localProfile);
+      expect(JSON.parse(storage.values.get('fitflow.routine.account.user-1') ?? 'null')).toEqual(['Legs', 'Back']);
+      expect(JSON.parse(storage.values.get('fitflow.workout-program.account.user-1') ?? 'null')).toEqual(localProgram);
+      expect(JSON.parse(storage.values.get('fitflow.workout-targets.account.user-1') ?? 'null')).toEqual([{ exerciseName: 'Local' }]);
+    });
+  it('does not write synced preferences into a different account', async () => {
+    await activateAccountStorageScope('user-2');
+    await expect(savePreferenceValues('profile', [['fitflow.nutrition-profile', {}]], {
+      accountId: 'user-1', updatedAt: '2026-01-01T00:00:00.000Z',
+    })).rejects.toThrow('The active account changed during sync');
   });
 
   it('does not overwrite history when the existing value cannot be read', async () => {

@@ -16,6 +16,7 @@ const LEGACY_DATA_KEYS = [
 
 let activeAccountId: string | null = null;
 const pendingArrayWrites = new Map<string, Promise<void>>();
+const pendingPreferenceWrites = new Map<string, Promise<void>>();
 
 function getStorageKey(key: string): string {
   return activeAccountId ? `${key}.account.${activeAccountId}` : key;
@@ -61,15 +62,47 @@ export async function activateAccountStorageScope(userId: string): Promise<void>
 
 export type SyncPreference = 'profile' | 'routine';
 
-export async function setSyncPreferenceTimestamp(preference: SyncPreference): Promise<void> {
-  await saveSyncPreferenceTimestamp(preference, new Date().toISOString());
-}
-
-export async function saveSyncPreferenceTimestamp(preference: SyncPreference, value: string): Promise<void> {
-  await AsyncStorage.setItem(
-    getStorageKey(`fitflow.sync.${preference}-updated-at`),
-    value,
-  );
+export function savePreferenceValues(
+  preference: SyncPreference,
+  values: [string, unknown][],
+  sync?: { updatedAt: string; accountId: string },
+): Promise<boolean> {
+  const accountId = activeAccountId;
+  if (sync && sync.accountId !== accountId) {
+    return Promise.reject(new Error('The active account changed during sync. Try again.'));
+  }
+  const scopedKey = (key: string) => accountId ? `${key}.account.${accountId}` : key;
+  const timestampKey = scopedKey(`fitflow.sync.${preference}-updated-at`);
+  const previous = pendingPreferenceWrites.get(timestampKey) ?? Promise.resolve();
+  const operation = previous.then(async () => {
+    const stored = await AsyncStorage.getItem(timestampKey);
+    const existingTime = stored === null ? 0 : Date.parse(stored);
+    if (!Number.isFinite(existingTime)) {
+      throw new Error(`Stored ${preference} sync timestamp is invalid.`);
+    }
+    let updatedAt: string;
+    if (sync) {
+      const incomingTime = Date.parse(sync.updatedAt);
+      if (!Number.isFinite(incomingTime)) {
+        throw new Error(`Incoming ${preference} sync timestamp is invalid.`);
+      }
+      if (stored !== null && existingTime >= incomingTime) return false;
+      updatedAt = sync.updatedAt;
+    } else {
+      updatedAt = new Date(Math.max(Date.now(), existingTime + 1)).toISOString();
+    }
+    const entries: [string, string][] = values.map(([key, value]) => [scopedKey(key), JSON.stringify(value)]);
+    entries.push([timestampKey, updatedAt]);
+    await AsyncStorage.multiSet(entries);
+    notifyLocalDataChanged(sync ? 'sync' : 'local');
+    return true;
+  });
+  const tail = operation.then(() => undefined, () => undefined);
+  pendingPreferenceWrites.set(timestampKey, tail);
+  void tail.then(() => {
+    if (pendingPreferenceWrites.get(timestampKey) === tail) pendingPreferenceWrites.delete(timestampKey);
+  });
+  return operation;
 }
 
 export async function getSyncPreferenceTimestamps(): Promise<{
@@ -107,15 +140,6 @@ export async function getStoredArray<T>(
 ): Promise<T[]> {
   const parsed = await getStoredValue<unknown>(key, [], warningMessage);
   return Array.isArray(parsed) ? parsed as T[] : [];
-}
-
-export async function saveStoredValue<T>(
-  key: string,
-  value: T,
-  source: 'local' | 'sync' = 'local',
-): Promise<void> {
-  await AsyncStorage.setItem(getStorageKey(key), JSON.stringify(value));
-  notifyLocalDataChanged(source);
 }
 
 export async function addStoredArrayItem<T>(

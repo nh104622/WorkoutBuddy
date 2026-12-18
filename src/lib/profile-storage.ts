@@ -1,9 +1,7 @@
 import { normalizeNutritionProfile, type NutritionProfile } from '../domain/nutrition';
 import {
   getStoredValue,
-  saveStoredValue,
-  saveSyncPreferenceTimestamp,
-  setSyncPreferenceTimestamp,
+  savePreferenceValues,
 } from './storage';
 
 const STORAGE_KEY = 'fitflow.nutrition-profile';
@@ -28,14 +26,8 @@ export async function getStoredNutritionProfile(): Promise<NutritionProfile> {
 
 export async function saveNutritionProfile(
   profile: NutritionProfile,
-  updatedAt?: string,
 ): Promise<NutritionProfile> {
   const normalized = normalizeNutritionProfile(profile);
-  await saveStoredValue(STORAGE_KEY, normalized, updatedAt ? 'sync' : 'local');
-  if (updatedAt) {
-    await saveSyncPreferenceTimestamp('profile', updatedAt);
-  } else {
-    await setSyncPreferenceTimestamp('profile');
-  }
+  await savePreferenceValues('profile', [[STORAGE_KEY, normalized]]);
   return normalized;
 }
