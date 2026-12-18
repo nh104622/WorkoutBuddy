@@ -150,7 +150,7 @@ This project uses Expo SDK 58, so it needs a matching development build. Existin
 
 On Windows, run `npm run android:windows -- --device Pixel_8` instead of `npx expo run:android`. This command works around SDK 58's Windows prebuild and CMake path limits by installing the locked dependencies and generating Android in a short, per-user-protected temporary directory on the system drive. It includes local `.env` configuration, but does not copy existing `android` or `ios` directories, signing keys, or symbolic links. It removes the temporary project when the command exits; a forced termination may require removing the displayed temporary directory manually. The system drive must allow directory creation, and uncached npm packages require network access. Each run is a fresh build and can take several minutes. This is for local emulator/device testing, not store signing.
 
-The versioned Expo dependency patch is applied by `npm ci`; review it when upgrading Expo. The `android-build` CI job builds an x86_64 emulator APK on Linux without signing it for release; its first GitHub run must still be verified. Expo cloud builds are another alternative.
+The versioned Expo dependency patch is applied by `npm ci`; review it when upgrading Expo. The `android-build` CI job builds an x86_64 emulator APK on Linux without signing it for release. Expo cloud builds are another alternative.
 
 Build and install the development app the first time on Windows:
 
