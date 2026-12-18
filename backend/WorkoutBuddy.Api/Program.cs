@@ -1,8 +1,11 @@
 using System.Security.Claims;
+using System.Text;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using WorkoutBuddy.Api.Data;
@@ -19,11 +22,21 @@ if (string.IsNullOrWhiteSpace(signingKey) || System.Text.Encoding.UTF8.GetByteCo
     throw new InvalidOperationException("Configure Jwt:SigningKey with at least 32 bytes.");
 }
 
+var dataProtection = builder.Services.AddDataProtection().SetApplicationName("WorkoutBuddy.Api");
+var keyRingPath = builder.Configuration["DataProtection:KeyRingPath"];
+if (!string.IsNullOrWhiteSpace(keyRingPath))
+{
+    if (!Path.IsPathFullyQualified(keyRingPath) || !Directory.Exists(keyRingPath))
+        throw new InvalidOperationException("DataProtection:KeyRingPath must be an existing absolute directory.");
+    dataProtection.PersistKeysToFileSystem(new DirectoryInfo(keyRingPath));
+}
+
 builder.Services.AddDbContext<WorkoutBuddyDbContext>(options => options.UseSqlServer(connectionString));
 builder.Services
     .AddIdentityCore<IdentityUser>(options =>
     {
         options.User.RequireUniqueEmail = true;
+        options.SignIn.RequireConfirmedEmail = true;
         options.Password.RequiredLength = 10;
         options.Password.RequireDigit = true;
         options.Password.RequireUppercase = true;
@@ -33,7 +46,8 @@ builder.Services
         options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(5);
     })
     .AddEntityFrameworkStores<WorkoutBuddyDbContext>()
-    .AddSignInManager();
+    .AddSignInManager()
+    .AddDefaultTokenProviders();
 
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
@@ -57,7 +71,10 @@ builder.Services
             {
                 var userId = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
                 var db = context.HttpContext.RequestServices.GetRequiredService<WorkoutBuddyDbContext>();
-                if (userId is null || !await db.Users.AnyAsync(user => user.Id == userId, context.HttpContext.RequestAborted))
+                var stamp = context.Principal?.FindFirstValue("security_stamp");
+                if (userId is null || stamp is null || !await db.Users.AnyAsync(
+                    user => user.Id == userId && user.EmailConfirmed && user.SecurityStamp == stamp,
+                    context.HttpContext.RequestAborted))
                 {
                     context.Fail("The account no longer exists.");
                 }
@@ -67,6 +84,8 @@ builder.Services
 builder.Services.AddAuthorization();
 builder.Services.AddScoped<TokenService>();
 builder.Services.AddScoped<FitnessSyncService>();
+builder.Services.AddScoped<AccountDeletionService>();
+builder.Services.AddScoped<AccountEmailService>();
 builder.Services.AddRateLimiter(options =>
 {
     options.AddPolicy("auth", context =>
@@ -74,7 +93,19 @@ builder.Services.AddRateLimiter(options =>
             context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
             _ => new FixedWindowRateLimiterOptions
             {
-                PermitLimit = 10,
+                PermitLimit = builder.Environment.IsDevelopment()
+                    ? builder.Configuration.GetValue("Testing:AuthPermitLimit", 10)
+                    : 10,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true,
+            }));
+    options.AddPolicy("deletion-status", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 30,
                 Window = TimeSpan.FromMinutes(1),
                 QueueLimit = 0,
                 AutoReplenishment = true,
@@ -103,13 +134,33 @@ app.UseCors();
 app.UseAuthentication();
 app.UseAuthorization();
 
+app.Use(async (context, next) =>
+{
+    if (context.Request.Path == "/delete-account.html" || context.Request.Path == "/account-action.html")
+    {
+        context.Response.OnStarting(() =>
+        {
+            context.Response.Headers.ContentSecurityPolicy =
+                "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+            context.Response.Headers.CacheControl = "no-store";
+            context.Response.Headers.XContentTypeOptions = "nosniff";
+            context.Response.Headers["Referrer-Policy"] = "no-referrer";
+            return Task.CompletedTask;
+        });
+    }
+    await next();
+});
+app.MapStaticAssets();
+
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 
 var auth = app.MapGroup("/api/auth").RequireRateLimiting("auth");
 
 auth.MapPost("/register", async (
     RegisterRequest? request,
-    UserManager<IdentityUser> userManager) =>
+    UserManager<IdentityUser> userManager,
+    AccountEmailService emailService,
+    CancellationToken cancellationToken) =>
 {
     if (request is null
         || string.IsNullOrWhiteSpace(request.Email)
@@ -134,8 +185,70 @@ auth.MapPost("/register", async (
         });
     }
 
+    await emailService.SendAsync(user, await userManager.GenerateEmailConfirmationTokenAsync(user), "verify", cancellationToken);
     return Results.Created("/api/account/me", new { id = user.Id, email = user.Email });
 });
+
+auth.MapPost("/request-email", async (
+    AccountEmailRequest? request,
+    UserManager<IdentityUser> userManager,
+    AccountEmailService emailService,
+    CancellationToken cancellationToken) =>
+{
+    if (request is null || string.IsNullOrWhiteSpace(request.Email) || request.Email.Length > 256
+        || request.Purpose is not ("verify" or "reset"))
+        return Results.BadRequest(new { message = "A valid email and purpose are required." });
+    var user = await userManager.FindByEmailAsync(request.Email.Trim());
+    if (user is not null && (request.Purpose == "reset" || !user.EmailConfirmed))
+    {
+        var token = request.Purpose == "verify"
+            ? await userManager.GenerateEmailConfirmationTokenAsync(user)
+            : await userManager.GeneratePasswordResetTokenAsync(user);
+        await emailService.SendAsync(user, token, request.Purpose, cancellationToken);
+    }
+    return Results.NoContent();
+}).WithName("RequestAccountEmail").WithSummary("Request a verification or password reset email");
+
+auth.MapPost("/complete-email-action", async (
+    CompleteEmailActionRequest? request,
+    UserManager<IdentityUser> userManager,
+    WorkoutBuddyDbContext db,
+    CancellationToken cancellationToken) =>
+{
+    if (request is null || request.User is null || request.Token is null
+        || request.User.Length > 1024 || request.Token.Length > 4096
+        || request.Purpose is not ("verify" or "reset")
+        || (request.Purpose == "reset" && (string.IsNullOrEmpty(request.Password) || request.Password.Length > 128)))
+        return Results.BadRequest(new { message = "The request is invalid." });
+    string userId;
+    string token;
+    try
+    {
+        userId = Encoding.UTF8.GetString(WebEncoders.Base64UrlDecode(request.User));
+        token = Encoding.UTF8.GetString(WebEncoders.Base64UrlDecode(request.Token));
+    }
+    catch (FormatException)
+    {
+        return Results.BadRequest(new { message = "The link is invalid or expired." });
+    }
+    await using var transaction = await db.Database.BeginTransactionAsync(
+        System.Data.IsolationLevel.Serializable, cancellationToken);
+    var user = await userManager.FindByIdAsync(userId);
+    if (user is null) return Results.BadRequest(new { message = "The link is invalid or expired." });
+    var result = request.Purpose == "verify"
+        ? await userManager.ConfirmEmailAsync(user, token)
+        : await userManager.ResetPasswordAsync(user, token, request.Password!);
+    if (!result.Succeeded)
+        return Results.BadRequest(new { message = "The link is invalid or expired, or the new password does not meet requirements." });
+    await db.RefreshSessions.Where(session => session.UserId == user.Id).ExecuteDeleteAsync(cancellationToken);
+    if (request.Purpose == "verify")
+    {
+        var stampResult = await userManager.UpdateSecurityStampAsync(user);
+        if (!stampResult.Succeeded) throw new InvalidOperationException("Unable to invalidate previous sessions.");
+    }
+    await transaction.CommitAsync(cancellationToken);
+    return Results.NoContent();
+}).WithName("CompleteAccountEmailAction").WithSummary("Confirm an email address or reset a password");
 
 auth.MapPost("/login", async (
     LoginRequest? request,
@@ -213,11 +326,17 @@ app.MapPost("/api/account/delete", async (
     DeleteAccountRequest? request,
     ClaimsPrincipal principal,
     UserManager<IdentityUser> userManager,
-    SignInManager<IdentityUser> signInManager) =>
+    SignInManager<IdentityUser> signInManager,
+    AccountDeletionService deletionService,
+    CancellationToken cancellationToken) =>
 {
     if (request is null || string.IsNullOrEmpty(request.Password) || request.Password.Length > 128)
     {
         return Results.BadRequest(new { message = "A valid password is required." });
+    }
+    if (request.Receipt is not null && !AccountDeletionService.IsValidReceipt(request.Receipt))
+    {
+        return Results.BadRequest(new { message = "The deletion receipt is invalid." });
     }
 
     var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier);
@@ -230,15 +349,27 @@ app.MapPost("/api/account/delete", async (
         return Results.BadRequest(new { message = "Unable to verify your password. Check it and try again." });
     }
 
-    var result = await userManager.DeleteAsync(user);
-    if (!result.Succeeded)
-    {
-        throw new InvalidOperationException("The account could not be deleted.");
-    }
+    await deletionService.DeleteAsync(user, request.Receipt, cancellationToken);
     return Results.NoContent();
 }).RequireAuthorization().RequireRateLimiting("auth")
     .WithName("DeleteAccount")
     .WithSummary("Delete the authenticated account and its synced data");
+
+app.MapPost("/api/account/deletion-status", async (
+    DeletionStatusRequest? request,
+    AccountDeletionService deletionService,
+    CancellationToken cancellationToken) =>
+{
+    if (!AccountDeletionService.IsValidReceipt(request?.Receipt))
+    {
+        return Results.BadRequest(new { message = "A valid deletion receipt is required." });
+    }
+    return await deletionService.IsConfirmedAsync(request!.Receipt, cancellationToken)
+        ? Results.NoContent()
+        : Results.NotFound();
+}).RequireRateLimiting("deletion-status")
+    .WithName("GetAccountDeletionStatus")
+    .WithSummary("Check whether an account deletion was confirmed");
 
 app.MapPost("/api/sync", async (
     SyncPayload? payload,
@@ -302,8 +433,14 @@ app.MapGet("/api/sync/pages", async (
 app.Run();
 
 public sealed record RegisterRequest(string Email, string Password);
+/// <summary>Requests a verification or password reset email.</summary>
+public sealed record AccountEmailRequest(string Email, string Purpose);
+/// <summary>Completes an email verification or password reset using a secret token.</summary>
+public sealed record CompleteEmailActionRequest(string User, string Token, string Purpose, string? Password);
 /// <summary>Confirms the current password before account deletion.</summary>
-public sealed record DeleteAccountRequest(string Password);
+public sealed record DeleteAccountRequest(string Password, string? Receipt = null);
+/// <summary>Contains the secret receipt used to confirm account deletion.</summary>
+public sealed record DeletionStatusRequest(string Receipt);
 public sealed record LoginRequest(string Email, string Password);
 public sealed record RefreshRequest(string RefreshToken);
 public sealed record LogoutRequest(string RefreshToken);

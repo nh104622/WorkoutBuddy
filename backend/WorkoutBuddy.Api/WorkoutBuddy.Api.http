@@ -5,8 +5,47 @@ Accept: application/json
 
 ###
 
+GET {{WorkoutBuddy.Api_HostAddress}}/delete-account.html
+
+###
+
+GET {{WorkoutBuddy.Api_HostAddress}}/account-action.html
+
+###
+
+POST {{WorkoutBuddy.Api_HostAddress}}/api/auth/request-email
+Content-Type: application/json
+
+{"email":"user@example.com","purpose":"verify"}
+
+###
+
+POST {{WorkoutBuddy.Api_HostAddress}}/api/auth/request-email
+Content-Type: application/json
+
+{"email":"user@example.com","purpose":"reset"}
+
+###
+
+# Use the base64url values from the email link fragment.
+POST {{WorkoutBuddy.Api_HostAddress}}/api/auth/complete-email-action
+Content-Type: application/json
+
+{"purpose":"verify","user":"replace-with-user","token":"replace-with-token"}
+
+###
+
+POST {{WorkoutBuddy.Api_HostAddress}}/api/auth/complete-email-action
+Content-Type: application/json
+
+{"purpose":"reset","user":"replace-with-user","token":"replace-with-token","password":"NewPassword123"}
+
+###
+
 @accessToken = replace-with-access-token
 @userId = replace-with-account-id
+# Generate a new 32-byte cryptographically random value in uppercase hexadecimal.
+@deletionReceipt = replace-with-64-uppercase-hex-characters
 
 POST {{WorkoutBuddy.Api_HostAddress}}/api/sync/batches
 Authorization: Bearer {{accessToken}}
@@ -37,6 +76,13 @@ POST {{WorkoutBuddy.Api_HostAddress}}/api/account/delete
 Authorization: Bearer {{accessToken}}
 Content-Type: application/json
 
-{"password":"replace-with-current-password"}
+{"password":"replace-with-current-password","receipt":"{{deletionReceipt}}"}
+
+###
+
+POST {{WorkoutBuddy.Api_HostAddress}}/api/account/deletion-status
+Content-Type: application/json
+
+{"receipt":"{{deletionReceipt}}"}
 
 ###

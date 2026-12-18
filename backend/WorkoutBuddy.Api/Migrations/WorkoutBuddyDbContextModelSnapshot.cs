@@ -220,6 +220,22 @@ namespace WorkoutBuddy.Api.Migrations
                     b.ToTable("AspNetUserTokens", (string)null);
                 });
 
+            modelBuilder.Entity("WorkoutBuddy.Api.Models.AccountDeletionReceipt", b =>
+                {
+                    b.Property<string>("TokenHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("TokenHash");
+
+                    b.HasIndex("ExpiresAt");
+
+                    b.ToTable("AccountDeletionReceipts");
+                });
+
             modelBuilder.Entity("WorkoutBuddy.Api.Models.RefreshSession", b =>
                 {
                     b.Property<Guid>("Id")
@@ -234,6 +250,10 @@ namespace WorkoutBuddy.Api.Migrations
 
                     b.Property<DateTimeOffset?>("RevokedAt")
                         .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("SecurityStamp")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
 
                     b.Property<string>("TokenHash")
                         .IsRequired()

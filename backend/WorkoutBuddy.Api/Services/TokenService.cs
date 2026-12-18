@@ -25,6 +25,7 @@ public sealed class TokenService(
         {
             UserId = user.Id,
             TokenHash = HashToken(refreshToken),
+            SecurityStamp = user.SecurityStamp,
             ExpiresAt = DateTimeOffset.UtcNow.Add(RefreshTokenLifetime),
         });
         await db.SaveChangesAsync(cancellationToken);
@@ -52,7 +53,7 @@ public sealed class TokenService(
         }
 
         var user = await userManager.FindByIdAsync(session.UserId);
-        if (user is null)
+        if (user is null || !user.EmailConfirmed || session.SecurityStamp is null || session.SecurityStamp != user.SecurityStamp)
         {
             return null;
         }
@@ -63,6 +64,7 @@ public sealed class TokenService(
         {
             UserId = user.Id,
             TokenHash = HashToken(nextRefreshToken),
+            SecurityStamp = user.SecurityStamp,
             ExpiresAt = DateTimeOffset.UtcNow.Add(RefreshTokenLifetime),
         });
         await db.SaveChangesAsync(cancellationToken);
@@ -96,6 +98,7 @@ public sealed class TokenService(
         {
             new Claim(ClaimTypes.NameIdentifier, user.Id),
             new Claim(ClaimTypes.Email, user.Email ?? string.Empty),
+            new Claim("security_stamp", user.SecurityStamp ?? throw new InvalidOperationException("Missing security stamp.")),
             new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
         };
         var signingKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(configuration["Jwt:SigningKey"]!));
