@@ -15,6 +15,7 @@ const LEGACY_DATA_KEYS = [
 ] as const;
 
 let activeAccountId: string | null = null;
+let maintenance = false;
 const pendingArrayWrites = new Map<string, Promise<void>>();
 const pendingPreferenceWrites = new Map<string, Promise<void>>();
 
@@ -31,6 +32,7 @@ export function getActiveAccountId(): string | null {
 }
 
 export async function activateAccountStorageScope(userId: string): Promise<void> {
+  if (maintenance) throw new Error('Local data is temporarily unavailable during account deletion.');
   if (activeAccountId === userId) {
     return;
   }
@@ -67,6 +69,7 @@ export function savePreferenceValues(
   values: [string, unknown][],
   sync?: { updatedAt: string; accountId: string },
 ): Promise<boolean> {
+  if (maintenance) return Promise.reject(new Error('Local data is temporarily unavailable during account deletion.'));
   const accountId = activeAccountId;
   if (sync && sync.accountId !== accountId) {
     return Promise.reject(new Error('The active account changed during sync. Try again.'));
@@ -172,6 +175,7 @@ function updateStoredArray<T>(
   update: (existing: T[]) => T[],
   source: 'local' | 'sync' = 'local',
 ): Promise<T[]> {
+  if (maintenance) return Promise.reject(new Error('Local data is temporarily unavailable during account deletion.'));
   const scopedKey = getStorageKey(key);
   const previous = pendingArrayWrites.get(scopedKey) ?? Promise.resolve();
   const operation = previous.then(async () => {
@@ -199,4 +203,33 @@ function updateStoredArray<T>(
     }
   });
   return operation;
+}
+
+export function beginStorageMaintenance(): Promise<void> {
+  if (maintenance) throw new Error('Another local data operation is in progress.');
+  maintenance = true;
+  return Promise.all([...pendingArrayWrites.values(), ...pendingPreferenceWrites.values()]).then(() => undefined);
+}
+
+export async function removeAccountStorage(accountId: string): Promise<void> {
+  if (!maintenance) throw new Error('Account storage removal requires maintenance mode.');
+  const keys = await AsyncStorage.getAllKeys();
+  const suffix = `.account.${accountId}`;
+  const accountKeys = keys.filter((key) => key.startsWith('fitflow.') && key.endsWith(suffix));
+  if (activeAccountId === accountId) accountKeys.push(ACTIVE_ACCOUNT_KEY);
+  if (accountKeys.length) await AsyncStorage.multiRemove(accountKeys);
+  if (activeAccountId === accountId) activeAccountId = null;
+}
+
+export async function removeAllFitnessStorage(): Promise<void> {
+  if (!maintenance) throw new Error('Local data removal requires maintenance mode.');
+  const keys = await AsyncStorage.getAllKeys();
+  const fitnessKeys = keys.filter((key) => key.startsWith('fitflow.'));
+  if (fitnessKeys.length) await AsyncStorage.multiRemove(fitnessKeys);
+  activeAccountId = null;
+}
+
+export function endStorageMaintenance(): void {
+  maintenance = false;
+  notifyLocalDataChanged();
 }

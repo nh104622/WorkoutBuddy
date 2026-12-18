@@ -6,6 +6,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  type PressableInstance,
   ScrollView,
   StyleSheet,
   Text,
@@ -169,7 +170,7 @@ export function NumberSelect({
 }) {
   const { theme } = useAppTheme();
   const [visible, setVisible] = useState(false);
-  const anchorRef = useRef<View>(null);
+  const anchorRef = useRef<PressableInstance>(null);
   const [anchor, setAnchor] = useState<DropdownAnchor | null>(null);
   return (
     <View style={{ flex: 1 }}>
@@ -271,7 +272,7 @@ export function InlineExerciseSelect({
 }) {
   const { theme, t } = useAppTheme();
   const [open, setOpen] = useState(false);
-  const anchorRef = useRef<View>(null);
+  const anchorRef = useRef<PressableInstance>(null);
   const [anchor, setAnchor] = useState<DropdownAnchor | null>(null);
   const sortedOptions = useMemo(() => [...options].sort((a, b) => a.name.localeCompare(b.name)), [options]);
   return (

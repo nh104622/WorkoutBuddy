@@ -69,4 +69,53 @@ describe('offline authentication', () => {
     expect(await api.getCachedAccount()).toBeNull();
     expect(secureStore.values.has('workoutbuddy.api-session')).toBe(false);
   });
+
+  it('registers without signing in before email verification', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 201 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const api = await import('./api-client');
+    await expect(api.signUp('new@example.test', 'Password123')).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://example.test/api/auth/register');
+  });
+
+  it('requests recovery emails and surfaces delivery errors', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const api = await import('./api-client');
+    await api.requestAccountEmail('user@example.test', 'reset');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ email: 'user@example.test', purpose: 'reset' });
+    await expect(api.requestAccountEmail('user@example.test', 'verify')).rejects.toMatchObject({ status: 503 });
+  });
+
+  it('does not treat an unexpected successful deletion response as confirmation', async () => {
+    secureStore.values.set('workoutbuddy.api-session', JSON.stringify({
+      accessToken: 'valid', refreshToken: 'refresh', expiresAt: Date.now() + 3600000,
+    }));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 200 })));
+    const api = await import('./api-client');
+    await expect(api.requestAccountDeletion('password', 'A'.repeat(64))).rejects.toThrow('invalid account deletion response');
+    await expect(api.isAccountDeletionConfirmed('A'.repeat(64))).rejects.toThrow('invalid deletion status');
+  });
+
+  it('drains an existing sign-in and blocks new authentication during maintenance', async () => {
+    let release!: (response: Response) => void;
+    const login = new Promise<Response>((resolve) => { release = resolve; });
+    vi.stubGlobal('fetch', vi.fn()
+      .mockReturnValueOnce(login)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'user-1', email: 'user@example.test' }), { status: 200 })));
+    const api = await import('./api-client');
+    const signingIn = api.signIn('user@example.test', 'password');
+    const maintenance = api.beginAuthenticationMaintenance();
+    await expect(api.signOut()).rejects.toThrow('temporarily unavailable');
+    release(new Response(JSON.stringify({
+      userId: 'user-1', email: 'user@example.test', accessToken: 'new',
+      refreshToken: 'refresh', expiresIn: 3600,
+    }), { status: 200 }));
+    await Promise.all([signingIn, maintenance]);
+    api.endAuthenticationMaintenance();
+    expect(await api.getCachedAccount()).toEqual({ id: 'user-1', email: 'user@example.test' });
+  });
 });

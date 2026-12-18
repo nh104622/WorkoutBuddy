@@ -23,6 +23,7 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
+      "./plugins/with-android-windows-build",
       "expo-router",
       "expo-secure-store",
       "expo-font",

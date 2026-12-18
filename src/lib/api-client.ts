@@ -5,6 +5,8 @@ import type { FitnessData } from './fitness-data';
 const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL?.replace(/\/+$/, '');
 const SESSION_KEY = 'workoutbuddy.api-session';
 const ACCOUNT_KEY = 'workoutbuddy.api-account';
+let authenticationMaintenance = false;
+const pendingAuthentication = new Set<Promise<void>>();
 
 type ApiSession = {
   accessToken: string;
@@ -230,7 +232,26 @@ export async function getCachedAccount(): Promise<ApiAccount | null> {
   return value as ApiAccount;
 }
 
-export async function signIn(email: string, password: string): Promise<ApiAccount> {
+function trackAuthentication<T>(operation: () => Promise<T>): Promise<T> {
+  if (authenticationMaintenance) return Promise.reject(new Error('Account changes are temporarily unavailable.'));
+  const result = operation();
+  const tail = result.then(() => undefined, () => undefined);
+  pendingAuthentication.add(tail);
+  void tail.then(() => pendingAuthentication.delete(tail));
+  return result;
+}
+
+export function beginAuthenticationMaintenance(): Promise<void> {
+  if (authenticationMaintenance) throw new Error('Another account operation is in progress.');
+  authenticationMaintenance = true;
+  return Promise.all([...pendingAuthentication]).then(() => undefined);
+}
+
+export function endAuthenticationMaintenance(): void {
+  authenticationMaintenance = false;
+}
+
+async function signInCore(email: string, password: string): Promise<ApiAccount> {
   const session = await fetchToken('/api/auth/login', { email, password });
   const response = await fetch(getApiUrl('/api/account/me'), {
     headers: { Authorization: `Bearer ${session.accessToken}` },
@@ -245,43 +266,98 @@ export async function signIn(email: string, password: string): Promise<ApiAccoun
   return account;
 }
 
-export async function signUp(email: string, password: string): Promise<ApiAccount> {
-  const response = await fetch(getApiUrl('/api/auth/register'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
-  });
-  if (!response.ok) {
-    throw await parseError(response);
-  }
-  return signIn(email, password);
+export function signIn(email: string, password: string): Promise<ApiAccount> {
+  return trackAuthentication(() => signInCore(email, password));
 }
 
-export async function signOut(): Promise<boolean> {
-  const session = await readSession();
-  if (!session) {
-    await clearSession();
-    return true;
-  }
+export function signInForDeletion(email: string, password: string): Promise<ApiAccount> {
+  if (!authenticationMaintenance) return Promise.reject(new Error('Account deletion requires maintenance mode.'));
+  return signInCore(email, password);
+}
 
-  let revoked = false;
-  try {
-    const response = await authorizedRequest('/api/auth/logout', {
+export function signUp(email: string, password: string): Promise<void> {
+  return trackAuthentication(async () => {
+    const response = await fetchApi(getApiUrl('/api/auth/register'), {
       method: 'POST',
-      body: JSON.stringify({ refreshToken: session.refreshToken }),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
     });
     if (!response.ok) {
       throw await parseError(response);
     }
-    revoked = true;
-  } catch (error) {
-    if (!(error instanceof NetworkError || error instanceof ApiError)) {
-      throw error;
+  });
+}
+
+export async function requestAccountEmail(email: string, purpose: 'verify' | 'reset'): Promise<void> {
+  const response = await fetchApi(getApiUrl('/api/auth/request-email'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, purpose }),
+  });
+  if (!response.ok) throw await parseError(response);
+}
+
+export function signOut(): Promise<boolean> {
+  return trackAuthentication(async () => {
+    const session = await readSession();
+    if (!session) {
+      await clearSession();
+      return true;
     }
-  } finally {
-    await clearSession();
+
+    let revoked = false;
+    try {
+      const response = await authorizedRequest('/api/auth/logout', {
+        method: 'POST',
+        body: JSON.stringify({ refreshToken: session.refreshToken }),
+      });
+      if (!response.ok) {
+        throw await parseError(response);
+      }
+      revoked = true;
+    } catch (error) {
+      if (!(error instanceof NetworkError || error instanceof ApiError)) {
+        throw error;
+      }
+    } finally {
+      await clearSession();
+    }
+    return revoked;
+  });
+}
+
+export async function requestAccountDeletion(password: string, receipt: string): Promise<void> {
+  const response = await authorizedRequest('/api/account/delete', {
+    method: 'POST',
+    body: JSON.stringify({ password, receipt }),
+  });
+  if (!response.ok) throw await parseError(response);
+  if (response.status !== 204) throw new Error('The server returned an invalid account deletion response.');
+}
+
+export async function isAccountDeletionConfirmed(receipt: string): Promise<boolean> {
+  const response = await fetchApi(getApiUrl('/api/account/deletion-status'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ receipt }),
+  });
+  if (response.status === 404) return false;
+  if (!response.ok) throw await parseError(response);
+  if (response.status !== 204) throw new Error('The server returned an invalid deletion status.');
+  return true;
+}
+
+export async function clearDeletedAccountSession(accountId: string): Promise<void> {
+  const account = await getCachedAccount();
+  if (account && account.id !== accountId) {
+    throw new Error('The active account changed during account deletion.');
   }
-  return revoked;
+  await clearSession();
+}
+
+export async function clearSignedOutDeviceSession(): Promise<void> {
+  if (await getCachedAccount()) throw new Error('Sign out before erasing device data.');
+  await clearSession();
 }
 
 export async function uploadFitnessBatch(payload: SyncPayload): Promise<void> {

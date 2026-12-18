@@ -7,7 +7,9 @@ import { addBodyMeasurementEntry } from './measurement-storage';
 import { addFoodEntry } from './nutrition-storage';
 import {
   activateAccountStorageScope, addStoredArrayItem, initializeStorageScope,
-  mergeStoredArrayItems, savePreferenceValues,
+  mergeStoredArrayItems, savePreferenceValues, beginStorageMaintenance, endStorageMaintenance,
+  removeAccountStorage,
+  removeAllFitnessStorage,
 } from './storage';
 import { subscribeToLocalDataChanges } from './data-change-events';
 import { addWeightEntry } from './weight-storage';
@@ -23,6 +25,8 @@ const storage = vi.hoisted(() => {
     multiSet: vi.fn(async (entries: [string, string][]) => {
       entries.forEach(([key, value]) => values.set(key, value));
     }),
+    getAllKeys: vi.fn(async () => [...values.keys()]),
+    multiRemove: vi.fn(async (keys: string[]) => { keys.forEach((key) => values.delete(key)); }),
   };
 });
 
@@ -33,6 +37,64 @@ describe('fitness storage', () => {
     storage.values.clear();
     vi.clearAllMocks();
     await initializeStorageScope();
+  });
+
+  it('removes only the selected account data and preserves legacy and other account data', async () => {
+    await activateAccountStorageScope('user-1');
+    storage.values.set('fitflow.weight-entries', 'legacy');
+    storage.values.set('fitflow.weight-entries.account.user-1', 'one');
+    storage.values.set('fitflow.weight-entries.account.user-2', 'two');
+    storage.values.set('other.account.user-1', 'unrelated');
+    await beginStorageMaintenance();
+    try {
+      await expect(addStoredArrayItem('fitflow.weight-entries', {}, 'read failed')).rejects.toThrow('temporarily unavailable');
+      await removeAccountStorage('user-1');
+      expect(storage.values.has('fitflow.weight-entries.account.user-1')).toBe(false);
+      expect(storage.values.get('fitflow.weight-entries')).toBe('legacy');
+      expect(storage.values.get('fitflow.weight-entries.account.user-2')).toBe('two');
+      expect(storage.values.get('other.account.user-1')).toBe('unrelated');
+      expect(storage.values.has('fitflow.active-account')).toBe(false);
+    } finally {
+      endStorageMaintenance();
+    }
+  });
+
+  it('waits for already queued writes before removing account data', async () => {
+    await activateAccountStorageScope('user-1');
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => { release = resolve; });
+    storage.setItem.mockImplementationOnce(async (key, value) => {
+      await waiting;
+      storage.values.set(key, value);
+    });
+
+    const write = addStoredArrayItem('fitflow.weight-entries', { id: 'one' }, 'read failed');
+    const maintenance = beginStorageMaintenance();
+    release();
+    try {
+      await Promise.all([write, maintenance]);
+      await removeAccountStorage('user-1');
+      expect(storage.values.has('fitflow.weight-entries.account.user-1')).toBe(false);
+    } finally {
+      endStorageMaintenance();
+    }
+  });
+
+  it('erases all account and legacy fitness data but preserves app preferences', async () => {
+    await activateAccountStorageScope('user-1');
+    storage.values.set('fitflow.weight-entries', 'legacy');
+    storage.values.set('fitflow.weight-entries.account.user-1', 'one');
+    storage.values.set('fitflow.weight-entries.account.user-2', 'two');
+    storage.values.set('workoutbuddy.app-settings', 'preferences');
+    await beginStorageMaintenance();
+    try {
+      expect(() => beginStorageMaintenance()).toThrow('in progress');
+      await removeAllFitnessStorage();
+      expect([...storage.values.keys()].some((key) => key.startsWith('fitflow.'))).toBe(false);
+      expect(storage.values.get('workoutbuddy.app-settings')).toBe('preferences');
+    } finally {
+      endStorageMaintenance();
+    }
   });
 
   it('retains existing history when adding beyond former limits', async () => {

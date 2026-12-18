@@ -1,11 +1,17 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Alert, View } from 'react-native';
 
-import { AppButton, AppCard, AppInput, AppPage, AppText, AppTopBar, ScreenTitle } from '../components/ui';
+import { AppButton, AppCard, AppInput, AppPage, AppText, AppTopBar, ChoiceChip, ScreenTitle } from '../components/ui';
+import { beginAccountDeletion } from '../lib/account-deletion';
+import { beginDeviceErase } from '../lib/device-erase';
 import { useAppTheme } from '../lib/app-theme';
 import {
+  ApiError,
+  NetworkError,
   getCachedAccount,
   isApiConfigured,
+  requestAccountEmail,
   signIn,
   signOut,
   signUp,
@@ -29,13 +35,29 @@ export default function AccountScreen() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [userEmail, setUserEmail] = useState<string | null>(null);
+  const knownAccountEmail = useRef<string | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [removeLocal, setRemoveLocal] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(getSyncStatus());
 
   useEffect(() => {
-    const unsubscribe = subscribeToSyncStatus(setSyncStatus);
+    const unsubscribe = subscribeToSyncStatus((status) => {
+      setSyncStatus(status);
+      if (status.state === 'signed-out' && knownAccountEmail.current) {
+        setEmail(knownAccountEmail.current);
+        knownAccountEmail.current = null;
+        setUserEmail(null);
+        setCreatingAccount(false);
+        setMessage(t('account.sessionExpired'));
+      }
+    });
     void initializeSyncService()
       .then(() => getCachedAccount())
-      .then((account) => setUserEmail(account?.email ?? null))
+      .then((account) => {
+        knownAccountEmail.current = account?.email ?? null;
+        setUserEmail(knownAccountEmail.current);
+      })
       .catch((error: unknown) => {
         console.warn('Unable to load account status', error);
         setMessage(error instanceof Error ? error.message : t('validation.saveFailed'));
@@ -51,10 +73,16 @@ export default function AccountScreen() {
     setBusy(true);
     setMessage('');
     try {
-      const account = creatingAccount
-        ? await signUp(email.trim(), password)
-        : await signIn(email.trim(), password);
+      if (creatingAccount) {
+        await signUp(email.trim(), password);
+        setCreatingAccount(false);
+        setPassword('');
+        setMessage(t('account.verifySent'));
+        return;
+      }
+      const account = await signIn(email.trim(), password);
       await activateAccountStorageScope(account.id);
+      knownAccountEmail.current = account.email;
       setUserEmail(account.email);
       await handleAuthenticationChanged();
       if (next === 'welcome') {
@@ -62,6 +90,30 @@ export default function AccountScreen() {
       } else {
         router.replace('/');
       }
+    } catch (error) {
+      if (creatingAccount && (error instanceof NetworkError || (error instanceof ApiError && error.status >= 500))) {
+        setCreatingAccount(false);
+        setMessage(t('account.registrationUncertain'));
+      } else {
+        setMessage(error instanceof ApiError && error.status === 401
+          ? t('account.signInFailed')
+          : error instanceof Error ? error.message : t('validation.saveFailed'));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEmailRequest = async (purpose: 'verify' | 'reset') => {
+    if (!email.trim()) {
+      setMessage(t('account.enterEmail'));
+      return;
+    }
+    setBusy(true);
+    setMessage('');
+    try {
+      await requestAccountEmail(email.trim(), purpose);
+      setMessage(t('account.emailSent'));
     } catch (error) {
       setMessage(error instanceof Error ? error.message : t('validation.saveFailed'));
     } finally {
@@ -90,6 +142,7 @@ export default function AccountScreen() {
     setMessage('');
     try {
       const revoked = await signOut();
+      knownAccountEmail.current = null;
       setUserEmail(null);
       await handleAuthenticationChanged();
       setMessage(revoked ? t('account.signedOut') : t('account.signOutWarning'));
@@ -98,6 +151,52 @@ export default function AccountScreen() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleDelete = () => {
+    Alert.alert(t('account.deleteConfirm'), t(removeLocal ? 'account.deleteConfirmLocal' : 'account.deleteConfirmKeep'), [
+      { text: t('common.cancel'), style: 'cancel' },
+      {
+        text: t('account.delete'),
+        style: 'destructive',
+        onPress: () => {
+          setBusy(true);
+          setMessage('');
+          void (async () => {
+            try {
+              const account = await getCachedAccount();
+              if (!account || account.email !== userEmail) throw new Error(t('account.offline'));
+              await beginAccountDeletion(account, deletePassword, removeLocal);
+              knownAccountEmail.current = null;
+              setUserEmail(null);
+              setDeletePassword('');
+              setDeleteOpen(false);
+            } catch (error) {
+              setMessage(error instanceof Error ? error.message : t('validation.saveFailed'));
+            } finally {
+              setBusy(false);
+            }
+          })();
+        },
+      },
+    ]);
+  };
+
+  const handleDeviceErase = () => {
+    Alert.alert(t('account.eraseDevice'), t('account.eraseDeviceWarning'), [
+      { text: t('common.cancel'), style: 'cancel' },
+      {
+        text: t('account.eraseDeviceConfirm'),
+        style: 'destructive',
+        onPress: () => {
+          setBusy(true);
+          setMessage('');
+          void beginDeviceErase()
+            .catch((error: unknown) => setMessage(error instanceof Error ? error.message : t('validation.saveFailed')))
+            .finally(() => setBusy(false));
+        },
+      },
+    ]);
   };
 
   const statusText = (() => {
@@ -134,6 +233,26 @@ export default function AccountScreen() {
           <AppText>{statusText}</AppText>
           <AppButton label={busy ? t('account.working') : t('account.sync')} onPress={() => void handleSync()} disabled={busy} />
           <AppButton label={t('account.signOut')} variant="secondary" onPress={() => void handleSignOut()} disabled={busy} />
+          <AppButton label={t('account.delete')} variant="quiet" onPress={() => setDeleteOpen((value) => !value)} disabled={busy} />
+          {deleteOpen ? (
+            <>
+              <AppText>{t('account.deleteDescription')}</AppText>
+              <AppText>{t('account.deleteLocalChoice')}</AppText>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                <ChoiceChip label={t('account.keepLocal')} selected={!removeLocal} onPress={() => setRemoveLocal(false)} />
+                <ChoiceChip label={t('account.removeLocal')} selected={removeLocal} onPress={() => setRemoveLocal(true)} />
+              </View>
+              <AppInput
+                value={deletePassword}
+                onChangeText={setDeletePassword}
+                autoCapitalize="none"
+                autoComplete="password"
+                secureTextEntry
+                placeholder={t('account.password')}
+              />
+              <AppButton label={t('account.delete')} onPress={handleDelete} disabled={busy || !deletePassword} />
+            </>
+          ) : null}
         </AppCard>
       ) : (
         <AppCard>
@@ -166,9 +285,16 @@ export default function AccountScreen() {
               setMessage('');
             }}
           />
+          {!creatingAccount ? (
+            <>
+              <AppButton label={t('account.forgotPassword')} variant="quiet" onPress={() => void handleEmailRequest('reset')} disabled={busy} />
+              <AppButton label={t('account.resendVerification')} variant="quiet" onPress={() => void handleEmailRequest('verify')} disabled={busy} />
+            </>
+          ) : null}
           <AppText>{statusText}</AppText>
         </AppCard>
       )}
+      <AppButton label={t('account.eraseDevice')} variant="quiet" onPress={handleDeviceErase} disabled={busy} />
       {message ? <AppText style={{ color: theme.danger }} accessibilityRole="alert">{message}</AppText> : null}
     </AppPage>
   );

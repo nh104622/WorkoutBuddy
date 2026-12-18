@@ -111,6 +111,20 @@ describe('sync retry and local changes', () => {
     }
   });
 
+  it('waits for an in-flight sync and does not start another while maintenance is active', async () => {
+    let finish!: () => void;
+    mocks.uploadFitnessBatch.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const service = await import('./sync-service');
+    const running = service.syncNow();
+    await vi.waitFor(() => expect(mocks.uploadFitnessBatch).toHaveBeenCalled());
+    const paused = service.pauseSyncForMaintenance();
+    await service.syncNow();
+    finish();
+    await Promise.all([running, paused]);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(mocks.uploadFitnessBatch).toHaveBeenCalledTimes(1);
+  });
+
   it('uploads more than 5,000 records in bounded batches and downloads multiple pages', async () => {
     const weights = Array.from({ length: 5_101 }, (_, index) => ({
       id: `weight-${index}`, date: '2026-10-12', weight: 80,

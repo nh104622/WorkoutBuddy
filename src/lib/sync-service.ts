@@ -41,6 +41,7 @@ let initialized = false;
 let applyingServerData = false;
 let syncInFlight: Promise<void> | null = null;
 let syncRequestedWhileRunning = false;
+let maintenance = false;
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let retryDelay = 30_000;
@@ -293,6 +294,7 @@ async function syncCurrentAccount(): Promise<void> {
 }
 
 export async function syncNow(): Promise<void> {
+  if (maintenance) return;
   if (syncTimer) {
     clearTimeout(syncTimer);
     syncTimer = null;
@@ -327,7 +329,7 @@ export async function syncNow(): Promise<void> {
     })
     .finally(() => {
       syncInFlight = null;
-      if (syncRequestedWhileRunning) {
+      if (syncRequestedWhileRunning && !maintenance) {
         syncRequestedWhileRunning = false;
         void syncNow().catch(() => undefined);
       }
@@ -337,7 +339,7 @@ export async function syncNow(): Promise<void> {
 }
 
 function scheduleSync(): void {
-  if (applyingServerData || !isApiConfigured) {
+  if (maintenance || applyingServerData || !isApiConfigured) {
     return;
   }
 
@@ -348,6 +350,32 @@ function scheduleSync(): void {
     syncTimer = null;
     void syncNow().catch(() => undefined);
   }, 600);
+}
+
+export async function pauseSyncForMaintenance(): Promise<void> {
+  maintenance = true;
+  syncRequestedWhileRunning = false;
+  if (syncTimer) {
+    clearTimeout(syncTimer);
+    syncTimer = null;
+  }
+  clearRetry();
+  if (syncInFlight) {
+    try {
+      await syncInFlight;
+    } catch {
+      // The sync service already reports the failure.
+    }
+  }
+  clearRetry();
+}
+
+export function resumeSyncAfterMaintenance(): void {
+  maintenance = false;
+  syncRequestedWhileRunning = false;
+  void handleAuthenticationChanged().catch((error: unknown) => {
+    console.warn('Unable to resume synchronization', error);
+  });
 }
 
 export async function handleAuthenticationChanged(): Promise<void> {
