@@ -1,0 +1,6 @@
+@WorkoutBuddy.Api_HostAddress = http://localhost:5268
+
+GET {{WorkoutBuddy.Api_HostAddress}}/health
+Accept: application/json
+
+###
