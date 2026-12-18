@@ -4,3 +4,30 @@ GET {{WorkoutBuddy.Api_HostAddress}}/health
 Accept: application/json
 
 ###
+
+@accessToken = replace-with-access-token
+@userId = replace-with-account-id
+
+POST {{WorkoutBuddy.Api_HostAddress}}/api/sync/batches
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "version": 1,
+  "ownerId": "{{userId}}",
+  "sessions": [],
+  "weightEntries": [{"id":"example-weight","date":"2026-10-12","weight":80}],
+  "measurements": [],
+  "foodEntries": [],
+  "profile": {"age":30,"heightCm":180,"weightKg":80,"goal":"maintenance","sex":"male"},
+  "routine": ["Chest","Back"],
+  "profileUpdatedAt": "2026-10-12T00:00:00Z",
+  "routineUpdatedAt": "2026-10-12T00:00:00Z"
+}
+
+###
+
+GET {{WorkoutBuddy.Api_HostAddress}}/api/sync/pages?offset=0
+Authorization: Bearer {{accessToken}}
+
+###

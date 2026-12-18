@@ -22,7 +22,7 @@ export async function saveWorkoutProgram(program: WorkoutProgram, updatedAt?: st
   if (!isWorkoutProgram(program)) {
     throw new Error('Cannot save an invalid workout program.');
   }
-  await saveStoredValue(STORAGE_KEY, program);
+  await saveStoredValue(STORAGE_KEY, program, updatedAt ? 'sync' : 'local');
   if (updatedAt) {
     await saveSyncPreferenceTimestamp('routine', updatedAt);
   } else {

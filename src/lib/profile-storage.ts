@@ -31,7 +31,7 @@ export async function saveNutritionProfile(
   updatedAt?: string,
 ): Promise<NutritionProfile> {
   const normalized = normalizeNutritionProfile(profile);
-  await saveStoredValue(STORAGE_KEY, normalized);
+  await saveStoredValue(STORAGE_KEY, normalized, updatedAt ? 'sync' : 'local');
   if (updatedAt) {
     await saveSyncPreferenceTimestamp('profile', updatedAt);
   } else {

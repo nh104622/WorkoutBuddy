@@ -24,6 +24,6 @@ export async function getStoredWorkoutTargets(): Promise<WorkoutTarget[]> {
   );
 }
 
-export async function saveWorkoutTargets(targets: WorkoutTarget[]): Promise<void> {
-  await saveStoredValue(STORAGE_KEY, targets);
+export async function saveWorkoutTargets(targets: WorkoutTarget[], source: 'local' | 'sync' = 'local'): Promise<void> {
+  await saveStoredValue(STORAGE_KEY, targets, source);
 }

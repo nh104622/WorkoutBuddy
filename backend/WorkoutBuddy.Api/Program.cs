@@ -220,6 +220,42 @@ app.MapPost("/api/sync", async (
         : Results.Ok(result.Payload);
 }).RequireAuthorization().WithMetadata(new RequestSizeLimitAttribute(5_000_000));
 
+app.MapPost("/api/sync/batches", async (
+    SyncPayload? payload,
+    ClaimsPrincipal principal,
+    FitnessSyncService syncService,
+    CancellationToken cancellationToken) =>
+{
+    var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier);
+    if (userId is null) return Results.Unauthorized();
+    if (payload is null) return Results.BadRequest(new { message = "A sync payload is required." });
+    var result = await syncService.SyncAsync(userId, payload, cancellationToken, batched: true);
+    return result.Error is not null
+        ? Results.BadRequest(new { message = result.Error })
+        : Results.NoContent();
+}).RequireAuthorization()
+    .WithName("UploadSyncBatch")
+    .WithSummary("Merge a batch of offline fitness data")
+    .WithMetadata(new RequestSizeLimitAttribute(5_000_000));
+
+app.MapGet("/api/sync/pages", async (
+    int? offset,
+    string? revision,
+    ClaimsPrincipal principal,
+    FitnessSyncService syncService,
+    CancellationToken cancellationToken) =>
+{
+    var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier);
+    if (userId is null) return Results.Unauthorized();
+    var result = await syncService.GetPageAsync(userId, offset ?? 0, revision, cancellationToken);
+    if (result.Conflict) return Results.Conflict(new { message = result.Error });
+    return result.Error is not null
+        ? Results.BadRequest(new { message = result.Error })
+        : Results.Ok(result.Page);
+}).RequireAuthorization()
+    .WithName("GetSyncPage")
+    .WithSummary("Download a revision-checked page of fitness data");
+
 app.Run();
 
 public sealed record RegisterRequest(string Email, string Password);

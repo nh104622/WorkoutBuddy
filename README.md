@@ -24,7 +24,7 @@ Routine days and exercises can be expanded to edit their targets; use a day's ed
 
 ## Backend status
 
-WorkoutBuddy uses an ASP.NET Core API with SQL Server for optional accounts and cross-device data sync. Workouts, nutrition, measurements, profile, and routine remain cached on the device so logging and recommendations continue offline. Changes sync when saved and retry on app foreground; sync can also be triggered manually from Account & sync. Authentication tokens are stored with Expo SecureStore. The exercise catalog is bundled locally and does not require network access.
+WorkoutBuddy uses an ASP.NET Core API with SQL Server for optional accounts and cross-device data sync. Workouts, nutrition, measurements, profile, and routine remain cached on the device so logging and recommendations continue offline. Changes sync when saved; transient network and server errors are retried with backoff while the app is running and on app foreground. Sync can also be triggered manually from Account & sync. Authentication tokens are stored with Expo SecureStore. The exercise catalog is bundled locally and does not require network access.
 
 ### Run the backend locally
 
@@ -55,6 +55,8 @@ The API uses ASP.NET Core Identity for password hashing and account management, 
 Email confirmation and password-reset email delivery are not wired up yet. Add an email provider and recovery flow before treating self-service accounts as production-ready.
 
 Sync merges activity records by ID so entries created offline on multiple devices are retained. Profile and routine use last-write-wins timestamps. The current app has no delete/edit flows for logged activity; add tombstones before implementing deletions so they can sync safely.
+
+Activity sync uploads batches of at most 100 records and downloads revision-checked pages. A failed transfer leaves local data intact and retries from the beginning; batches merge by ID, making retries safe. The server still enforces a 5 MB request limit, and the app reports an error if an individual record, profile, or program cannot fit in its conservative 500 KB batch budget. Update the server before deploying an app that uses batched sync; the original endpoint remains available to older apps with its previous limits. Data removed by older app versions' local history caps cannot be recovered by this change. The server currently stores and processes a full snapshot on each batch, so very large histories may require a database-backed incremental sync design.
 
 ## Exercise catalog
 

@@ -10,9 +10,12 @@ const LEGACY_DATA_KEYS = [
   'fitflow.food-entries',
   'fitflow.nutrition-profile',
   'fitflow.routine',
+  'fitflow.workout-program',
+  'fitflow.workout-targets',
 ] as const;
 
 let activeAccountId: string | null = null;
+const pendingArrayWrites = new Map<string, Promise<void>>();
 
 function getStorageKey(key: string): string {
   return activeAccountId ? `${key}.account.${activeAccountId}` : key;
@@ -106,19 +109,70 @@ export async function getStoredArray<T>(
   return Array.isArray(parsed) ? parsed as T[] : [];
 }
 
-export async function saveStoredValue<T>(key: string, value: T): Promise<void> {
+export async function saveStoredValue<T>(
+  key: string,
+  value: T,
+  source: 'local' | 'sync' = 'local',
+): Promise<void> {
   await AsyncStorage.setItem(getStorageKey(key), JSON.stringify(value));
-  notifyLocalDataChanged();
+  notifyLocalDataChanged(source);
 }
 
 export async function addStoredArrayItem<T>(
   key: string,
   item: T,
-  maxItems: number,
   warningMessage: string,
 ): Promise<T[]> {
-  const existing = await getStoredArray<T>(key, warningMessage);
-  const next = [item, ...existing].slice(0, maxItems);
-  await saveStoredValue(key, next);
-  return next;
+  return updateStoredArray(key, warningMessage, (existing: T[]) => [item, ...existing]);
+}
+
+export async function mergeStoredArrayItems<T extends { id: string; date: string }>(
+  key: string,
+  incoming: T[],
+  warningMessage: string,
+  accountId: string,
+): Promise<T[]> {
+  if (activeAccountId !== accountId) {
+    throw new Error('The active account changed during sync. Try again.');
+  }
+  return updateStoredArray(key, warningMessage, (existing: T[]) => {
+    const records = new Map(incoming.map((item) => [item.id, item]));
+    existing.forEach((item) => records.set(item.id, item));
+    return [...records.values()].sort((left, right) => right.date.localeCompare(left.date));
+  }, 'sync');
+}
+
+function updateStoredArray<T>(
+  key: string,
+  warningMessage: string,
+  update: (existing: T[]) => T[],
+  source: 'local' | 'sync' = 'local',
+): Promise<T[]> {
+  const scopedKey = getStorageKey(key);
+  const previous = pendingArrayWrites.get(scopedKey) ?? Promise.resolve();
+  const operation = previous.then(async () => {
+    let existing: unknown;
+    try {
+      const serialized = await AsyncStorage.getItem(scopedKey);
+      existing = serialized === null ? [] : JSON.parse(serialized);
+      if (!Array.isArray(existing)) {
+        throw new Error(`Stored value for ${key} is not an array`);
+      }
+    } catch (error) {
+      console.warn(warningMessage, error);
+      throw error;
+    }
+    const next = update(existing as T[]);
+    await AsyncStorage.setItem(scopedKey, JSON.stringify(next));
+    notifyLocalDataChanged(source);
+    return next;
+  });
+  const tail = operation.then(() => undefined, () => undefined);
+  pendingArrayWrites.set(scopedKey, tail);
+  void tail.then(() => {
+    if (pendingArrayWrites.get(scopedKey) === tail) {
+      pendingArrayWrites.delete(scopedKey);
+    }
+  });
+  return operation;
 }

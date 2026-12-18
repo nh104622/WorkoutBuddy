@@ -41,6 +41,21 @@ export class ApiError extends Error {
   }
 }
 
+export class NetworkError extends Error {
+  constructor(cause: unknown) {
+    super('Unable to reach the WorkoutBuddy server.', { cause });
+    this.name = 'NetworkError';
+  }
+}
+
+async function fetchApi(input: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init);
+  } catch (error) {
+    throw new NetworkError(error);
+  }
+}
+
 export const isApiConfigured = Boolean(API_BASE_URL);
 
 function getApiUrl(path: string): string {
@@ -139,7 +154,7 @@ async function readSession(): Promise<ApiSession | null> {
 }
 
 async function fetchToken(path: string, body: unknown): Promise<ApiSession> {
-  const response = await fetch(getApiUrl(path), {
+  const response = await fetchApi(getApiUrl(path), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -155,7 +170,9 @@ async function refreshSession(session: ApiSession): Promise<ApiSession> {
   try {
     return await fetchToken('/api/auth/refresh', { refreshToken: session.refreshToken });
   } catch (error) {
-    await clearSession();
+    if (error instanceof ApiError && error.status === 401) {
+      await clearSession();
+    }
     throw error;
   }
 }
@@ -173,7 +190,7 @@ async function getValidSession(): Promise<ApiSession> {
 
 async function authorizedRequest(path: string, init: RequestInit = {}): Promise<Response> {
   let session = await getValidSession();
-  const send = (token: string) => fetch(getApiUrl(path), {
+  const send = (token: string) => fetchApi(getApiUrl(path), {
     ...init,
     headers: {
       ...init.headers,
@@ -258,7 +275,7 @@ export async function signOut(): Promise<boolean> {
     }
     revoked = true;
   } catch (error) {
-    if (!(error instanceof TypeError || error instanceof ApiError)) {
+    if (!(error instanceof NetworkError || error instanceof ApiError)) {
       throw error;
     }
   } finally {
@@ -267,13 +284,21 @@ export async function signOut(): Promise<boolean> {
   return revoked;
 }
 
-export async function syncFitnessData(payload: SyncPayload): Promise<SyncResponse> {
-  const response = await authorizedRequest('/api/sync', {
+export async function uploadFitnessBatch(payload: SyncPayload): Promise<void> {
+  const response = await authorizedRequest('/api/sync/batches', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
   if (!response.ok) {
     throw await parseError(response);
   }
-  return await response.json() as SyncResponse;
+}
+
+export async function getFitnessPage(offset: number, revision?: string): Promise<unknown> {
+  const query = `offset=${offset}${revision ? `&revision=${encodeURIComponent(revision)}` : ''}`;
+  const response = await authorizedRequest(`/api/sync/pages?${query}`);
+  if (!response.ok) {
+    throw await parseError(response);
+  }
+  return await response.json() as unknown;
 }

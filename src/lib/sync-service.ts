@@ -10,9 +10,12 @@ import {
   type WorkoutSession,
 } from '../domain/workout';
 import {
+  ApiError,
   getCachedAccount,
+  getFitnessPage,
   isApiConfigured,
-  syncFitnessData,
+  NetworkError,
+  uploadFitnessBatch,
   type SyncPayload,
   type SyncResponse,
 } from './api-client';
@@ -39,6 +42,15 @@ let applyingServerData = false;
 let syncInFlight: Promise<void> | null = null;
 let syncRequestedWhileRunning = false;
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let retryDelay = 30_000;
+
+function clearRetry(): void {
+  if (retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+}
 
 function setStatus(next: SyncStatus): void {
   status = next;
@@ -93,7 +105,6 @@ function parseSyncPayload(value: unknown): SyncResponse {
     typeof day === 'string'
     && ['Chest', 'Back', 'Legs', 'Arms', 'Shoulders', 'Core', 'Cardio', 'Rest'].includes(day),
   );
-
   if (validRoutineDays.length !== value.routine.length) {
     throw new Error('The server returned an invalid routine.');
   }
@@ -120,6 +131,86 @@ function parseSyncPayload(value: unknown): SyncResponse {
     profileUpdatedAt: value.profileUpdatedAt,
     routineUpdatedAt: value.routineUpdatedAt,
   };
+}
+
+const BATCH_SIZE = 100;
+const BATCH_BYTE_BUDGET = 500_000;
+
+function createSyncBatches(payload: SyncPayload): SyncPayload[] {
+  const empty = (): SyncPayload => ({
+    ...payload, sessions: [], weightEntries: [], measurements: [], foodEntries: [],
+  });
+  const baseSize = JSON.stringify(empty()).length * 3;
+  if (baseSize > BATCH_BYTE_BUDGET) {
+    throw new Error('The profile or workout program is too large to sync.');
+  }
+  const batches: SyncPayload[] = [];
+  let batch = empty();
+  let count = 0;
+  let size = baseSize;
+  const add = <T,>(records: T[], select: (item: SyncPayload) => T[]) => {
+    for (const record of records) {
+      const recordSize = JSON.stringify(record).length * 3 + 1;
+      if (baseSize + recordSize > BATCH_BYTE_BUDGET) {
+        throw new Error('An activity record is too large to sync.');
+      }
+      if (count === BATCH_SIZE || size + recordSize > BATCH_BYTE_BUDGET) {
+        batches.push(batch);
+        batch = empty();
+        count = 0;
+        size = baseSize;
+      }
+      select(batch).push(record);
+      count++;
+      size += recordSize;
+    }
+  };
+  add(payload.sessions, (item) => item.sessions);
+  add(payload.weightEntries, (item) => item.weightEntries);
+  add(payload.measurements, (item) => item.measurements);
+  add(payload.foodEntries, (item) => item.foodEntries);
+  batches.push(batch);
+  return batches;
+}
+
+async function syncFitnessData(payload: SyncPayload): Promise<SyncResponse> {
+  for (const batch of createSyncBatches(payload)) {
+    await uploadFitnessBatch(batch);
+  }
+  let revision: string | undefined;
+  let offset = 0;
+  let combined: SyncResponse | undefined;
+  do {
+    const page = await getFitnessPage(offset, revision);
+    if (!isObject(page) || typeof page.revision !== 'string' || !page.revision
+      || (page.nextOffset !== null && (typeof page.nextOffset !== 'number'
+        || !Number.isSafeInteger(page.nextOffset) || page.nextOffset <= offset))) {
+      throw new Error('The server returned an invalid sync page.');
+    }
+    if (revision !== undefined && page.revision !== revision) {
+      throw new Error('The server returned inconsistent sync pages.');
+    }
+    const data = parseSyncPayload(page.data);
+    if (data.ownerId !== payload.ownerId) {
+      throw new Error('The server returned data for a different account.');
+    }
+    const count = data.sessions.length + data.weightEntries.length + data.measurements.length + data.foodEntries.length;
+    if (count > BATCH_SIZE || (page.nextOffset !== null && page.nextOffset !== offset + count)) {
+      throw new Error('The server returned an invalid sync page cursor.');
+    }
+    revision = page.revision;
+    if (combined) {
+      combined.sessions.push(...data.sessions);
+      combined.weightEntries.push(...data.weightEntries);
+      combined.measurements.push(...data.measurements);
+      combined.foodEntries.push(...data.foodEntries);
+    } else {
+      combined = data;
+    }
+    if (page.nextOffset === null) return combined;
+    if (typeof page.nextOffset !== 'number') throw new Error('The server returned an invalid sync page cursor.');
+    offset = page.nextOffset;
+  } while (true);
 }
 
 async function syncCurrentAccount(): Promise<void> {
@@ -189,7 +280,7 @@ async function syncCurrentAccount(): Promise<void> {
     await saveFitnessData(mergedPayload, {
       profileUpdatedAt: mergedPayload.profileUpdatedAt,
       routineUpdatedAt: mergedPayload.routineUpdatedAt,
-    });
+    }, account.id);
   } finally {
     applyingServerData = false;
   }
@@ -212,7 +303,11 @@ export async function syncNow(): Promise<void> {
     return syncInFlight;
   }
 
+  clearRetry();
   syncInFlight = syncCurrentAccount()
+    .then(() => {
+      retryDelay = 30_000;
+    })
     .catch(async (error: unknown) => {
       const message = error instanceof Error ? error.message : 'Unable to sync data.';
       console.warn('WorkoutBuddy sync failed', error);
@@ -220,6 +315,14 @@ export async function syncNow(): Promise<void> {
       setStatus(account
         ? { state: 'error', error: message }
         : { state: isApiConfigured ? 'signed-out' : 'offline-only' });
+      if (account && (error instanceof NetworkError
+        || (error instanceof ApiError && (error.status >= 500 || error.status === 408 || error.status === 409 || error.status === 429)))) {
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          void syncNow().catch(() => undefined);
+        }, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, 300_000);
+      }
       throw error;
     })
     .finally(() => {
@@ -250,6 +353,8 @@ function scheduleSync(): void {
 export async function handleAuthenticationChanged(): Promise<void> {
   const account = await getCachedAccount();
   if (!account) {
+    clearRetry();
+    retryDelay = 30_000;
     setStatus({ state: isApiConfigured ? 'signed-out' : 'offline-only' });
     return;
   }
@@ -264,7 +369,15 @@ export async function initializeSyncService(): Promise<void> {
   initialized = true;
 
   await initializeStorageScope();
-  subscribeToLocalDataChanges(scheduleSync);
+  subscribeToLocalDataChanges((source) => {
+    if (source === 'local') {
+      if (applyingServerData) {
+        syncRequestedWhileRunning = true;
+      } else {
+        scheduleSync();
+      }
+    }
+  });
   AppState.addEventListener('change', (nextState) => {
     if (nextState === 'active') {
       void syncNow().catch(() => undefined);

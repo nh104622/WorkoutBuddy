@@ -7,14 +7,15 @@ import type {
 } from '../domain/workout';
 import type { WorkoutProgram } from '../domain/training-program';
 import { weightFromKilograms } from '../domain/units';
-import { getStoredFoodEntries, saveFoodEntries } from './nutrition-storage';
+import { getStoredFoodEntries } from './nutrition-storage';
 import { getStoredNutritionProfile, saveNutritionProfile } from './profile-storage';
-import { getStoredBodyMeasurements, saveBodyMeasurements } from './measurement-storage';
-import { getStoredWeightEntries, saveWeightEntries } from './weight-storage';
-import { getStoredWorkoutSessions, saveWorkoutSessions } from './workout-storage';
+import { getStoredBodyMeasurements } from './measurement-storage';
+import { getStoredWeightEntries } from './weight-storage';
+import { getStoredWorkoutSessions } from './workout-storage';
 import { getStoredRoutine, saveRoutine } from './routine-storage';
 import { getStoredWorkoutProgram, saveWorkoutProgram } from './program-storage';
 import { saveWorkoutTargets } from './workout-target-storage';
+import { mergeStoredArrayItems } from './storage';
 
 export type FitnessData = {
   sessions: WorkoutSession[];
@@ -42,16 +43,17 @@ export async function loadFitnessData(): Promise<FitnessData> {
 
 export async function saveFitnessData(
   data: FitnessData,
-  preferenceTimestamps?: { profileUpdatedAt: string; routineUpdatedAt: string },
+  preferenceTimestamps: { profileUpdatedAt: string; routineUpdatedAt: string },
+  accountId: string,
 ): Promise<void> {
   await Promise.all([
-    saveWorkoutSessions(data.sessions),
-    saveWeightEntries(data.weightEntries),
-    saveBodyMeasurements(data.measurements),
-    saveFoodEntries(data.foodEntries),
-    saveNutritionProfile(data.profile, preferenceTimestamps?.profileUpdatedAt),
-    saveRoutine(data.routine, preferenceTimestamps?.routineUpdatedAt),
-    saveWorkoutProgram(data.program, preferenceTimestamps?.routineUpdatedAt),
+    mergeStoredArrayItems('fitflow.workout-sessions', data.sessions, 'Unable to read stored workouts', accountId),
+    mergeStoredArrayItems('fitflow.weight-entries', data.weightEntries, 'Unable to read stored weight entries', accountId),
+    mergeStoredArrayItems('fitflow.body-measurements', data.measurements, 'Unable to read stored body measurements', accountId),
+    mergeStoredArrayItems('fitflow.food-entries', data.foodEntries, 'Unable to read stored food entries', accountId),
+    saveNutritionProfile(data.profile, preferenceTimestamps.profileUpdatedAt),
+    saveRoutine(data.routine, preferenceTimestamps.routineUpdatedAt),
+    saveWorkoutProgram(data.program, preferenceTimestamps.routineUpdatedAt),
     saveWorkoutTargets(data.program.exercises.map((exercise) => ({
       day: exercise.muscleGroup,
       dayId: exercise.dayId,
@@ -59,6 +61,6 @@ export async function saveFitnessData(
       sets: exercise.sets,
       reps: exercise.reps,
       weight: weightFromKilograms(exercise.weightKg, 'lb'),
-    }))),
+    })), 'sync'),
   ]);
 }

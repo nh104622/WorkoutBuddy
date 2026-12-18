@@ -23,7 +23,7 @@ export async function getStoredRoutine(): Promise<MuscleGroup[]> {
 export async function saveRoutine(split: MuscleGroup[], updatedAt?: string): Promise<MuscleGroup[]> {
   const normalized = normalizeSplit(split);
   const next: MuscleGroup[] = normalized.length > 0 ? normalized : [...DEFAULT_STRENGTH_SPLIT];
-  await saveStoredValue(STORAGE_KEY, next);
+  await saveStoredValue(STORAGE_KEY, next, updatedAt ? 'sync' : 'local');
   if (updatedAt) {
     await saveSyncPreferenceTimestamp('routine', updatedAt);
   } else {
