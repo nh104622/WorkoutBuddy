@@ -21,6 +21,26 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
 
+  android-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - run: npm ci
+      - run: npx expo prebuild --platform android --no-install
+      - name: Build x86_64 emulator APK
+        working-directory: android
+        run: ./gradlew assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon
+
   api:
     runs-on: ubuntu-latest
     steps:
@@ -35,3 +55,63 @@ jobs:
           path: ./api-publish
           if-no-files-found: error
           retention-days: 7
+
+  api-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_SA_PASSWORD: 'CiOnlyPassword123!'
+        ports:
+          - 1433:1433
+    env:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_URLS: http://127.0.0.1:5268
+      ConnectionStrings__DefaultConnection: 'Server=127.0.0.1,1433;Database=WorkoutBuddy_Integration;User Id=sa;Password=CiOnlyPassword123!;Encrypt=True;TrustServerCertificate=True'
+      Jwt__SigningKey: 'ci-only-signing-key-not-used-outside-tests-123456'
+      Email__From: test@example.test
+      Email__PublicUrl: http://127.0.0.1:5268
+      Email__Smtp__Host: 127.0.0.1
+      Email__Smtp__Port: '25252'
+      Email__Smtp__AllowInsecureLocal: 'true'
+      Testing__AuthPermitLimit: '500'
+      WORKOUTBUDDY_TEST_API_URL: http://127.0.0.1:5268
+      WORKOUTBUDDY_TEST_SMTP_PORT: '25252'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet tool restore
+      - run: dotnet build backend/WorkoutBuddy.Api --configuration Release
+      - name: Apply migrations to disposable database
+        run: |
+          for attempt in {1..30}; do
+            if dotnet ef database update --project backend/WorkoutBuddy.Api --configuration Release --no-build; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 30 ]; then exit 1; fi
+            sleep 2
+          done
+      - name: Test account workflows
+        run: |
+          dotnet run --project backend/WorkoutBuddy.Api --configuration Release --no-build --no-launch-profile &
+          api_pid=$!
+          trap 'kill "$api_pid" 2>/dev/null || true' EXIT
+          ready=false
+          for attempt in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:5268/health > /dev/null; then
+              ready=true
+              break
+            fi
+            if ! kill -0 "$api_pid" 2>/dev/null; then exit 1; fi
+            sleep 1
+          done
+          if [ "$ready" != true ]; then echo "API failed to start"; exit 1; fi
+          node --test --test-concurrency=1 backend/WorkoutBuddy.Api/account-email.integration.mjs backend/WorkoutBuddy.Api/account-deletion.integration.mjs
