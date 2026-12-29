@@ -1,0 +1,9 @@
+bin/
+obj/
+Properties/
+*.integration.mjs
+test-mailbox.mjs
+*.http
+appsettings.Development.json
+.env
+.env.*

@@ -1,9 +1,12 @@
+using System.Net;
 using System.Security.Claims;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
@@ -31,7 +34,37 @@ if (!string.IsNullOrWhiteSpace(keyRingPath))
     dataProtection.PersistKeysToFileSystem(new DirectoryInfo(keyRingPath));
 }
 
-builder.Services.AddDbContext<WorkoutBuddyDbContext>(options => options.UseSqlServer(connectionString));
+var keyCertificatePath = builder.Configuration["DataProtection:CertificatePath"];
+var keyCertificatePassword = builder.Configuration["DataProtection:CertificatePassword"];
+if (!string.IsNullOrWhiteSpace(keyCertificatePath))
+{
+    if (string.IsNullOrWhiteSpace(keyRingPath) || string.IsNullOrEmpty(keyCertificatePassword))
+        throw new InvalidOperationException("Configure DataProtection:KeyRingPath and DataProtection:CertificatePassword with the certificate.");
+    var certificate = X509CertificateLoader.LoadPkcs12FromFile(
+        keyCertificatePath, keyCertificatePassword, X509KeyStorageFlags.EphemeralKeySet);
+    if (!certificate.HasPrivateKey)
+        throw new InvalidOperationException("The Data Protection certificate must contain its private key.");
+    dataProtection.ProtectKeysWithCertificate(certificate);
+}
+else if (!string.IsNullOrEmpty(keyCertificatePassword))
+{
+    throw new InvalidOperationException("Configure DataProtection:CertificatePath with the certificate password.");
+}
+
+var databaseProvider = builder.Configuration["Database:Provider"] ?? "SqlServer";
+if (databaseProvider.Equals("Postgres", StringComparison.OrdinalIgnoreCase))
+{
+    builder.Services.AddDbContext<PostgresWorkoutBuddyDbContext>(options => options.UseNpgsql(connectionString));
+    builder.Services.AddScoped<WorkoutBuddyDbContext>(services => services.GetRequiredService<PostgresWorkoutBuddyDbContext>());
+}
+else if (databaseProvider.Equals("SqlServer", StringComparison.OrdinalIgnoreCase))
+{
+    builder.Services.AddDbContext<WorkoutBuddyDbContext>(options => options.UseSqlServer(connectionString));
+}
+else
+{
+    throw new InvalidOperationException("Database:Provider must be SqlServer or Postgres.");
+}
 builder.Services
     .AddIdentityCore<IdentityUser>(options =>
     {
@@ -122,8 +155,38 @@ builder.Services.AddCors(options =>
         }
     }));
 
+var trustedProxies = builder.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? [];
+var trustedNetworks = builder.Configuration.GetSection("ForwardedHeaders:KnownNetworks").Get<string[]>() ?? [];
+var useForwardedHeaders = trustedProxies.Length > 0 || trustedNetworks.Length > 0;
+if (useForwardedHeaders)
+{
+    builder.Services.Configure<ForwardedHeadersOptions>(options =>
+    {
+        options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+        options.ForwardLimit = 1;
+        options.KnownProxies.Clear();
+        options.KnownIPNetworks.Clear();
+        foreach (var proxy in trustedProxies)
+        {
+            if (!IPAddress.TryParse(proxy, out var address))
+                throw new InvalidOperationException("ForwardedHeaders:KnownProxies must contain valid IP addresses.");
+            options.KnownProxies.Add(address);
+        }
+        foreach (var network in trustedNetworks)
+        {
+            if (!System.Net.IPNetwork.TryParse(network, out var range) || range.PrefixLength == 0)
+                throw new InvalidOperationException("ForwardedHeaders:KnownNetworks must contain non-default CIDR ranges.");
+            options.KnownIPNetworks.Add(range);
+        }
+    });
+}
+
 var app = builder.Build();
 
+if (useForwardedHeaders)
+{
+    app.UseForwardedHeaders();
+}
 if (!app.Environment.IsDevelopment())
 {
     app.UseHsts();

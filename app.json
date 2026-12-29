@@ -7,6 +7,7 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
+      "bundleIdentifier": "com.huffinstudios.workoutbuddy",
       "supportsTablet": true
     },
     "android": {
@@ -17,7 +18,7 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.anonymous.workoutbuddy"
+      "package": "com.huffinstudios.workoutbuddy"
     },
     "web": {
       "favicon": "./assets/favicon.png"

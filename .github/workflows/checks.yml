@@ -92,10 +92,12 @@ jobs:
           dotnet-version: '10.0.x'
       - run: dotnet tool restore
       - run: dotnet build backend/WorkoutBuddy.Api --configuration Release
+      - name: Test trusted proxy handling
+        run: node --test backend/WorkoutBuddy.Api/forwarded-headers.integration.mjs
       - name: Apply migrations to disposable database
         run: |
           for attempt in {1..30}; do
-            if dotnet ef database update --project backend/WorkoutBuddy.Api --configuration Release --no-build; then
+            if dotnet ef database update --project backend/WorkoutBuddy.Api --context WorkoutBuddyDbContext --configuration Release --no-build; then
               exit 0
             fi
             if [ "$attempt" -eq 30 ]; then exit 1; fi

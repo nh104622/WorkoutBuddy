@@ -5,9 +5,12 @@ using WorkoutBuddy.Api.Models;
 
 namespace WorkoutBuddy.Api.Data;
 
-public sealed class WorkoutBuddyDbContext(DbContextOptions<WorkoutBuddyDbContext> options)
-    : IdentityDbContext<IdentityUser>(options)
+public class WorkoutBuddyDbContext : IdentityDbContext<IdentityUser>
 {
+    public WorkoutBuddyDbContext(DbContextOptions<WorkoutBuddyDbContext> options) : base(options) { }
+
+    protected WorkoutBuddyDbContext(DbContextOptions options) : base(options) { }
+
     public DbSet<RefreshSession> RefreshSessions => Set<RefreshSession>();
     public DbSet<UserFitnessData> UserFitnessData => Set<UserFitnessData>();
     public DbSet<AccountDeletionReceipt> AccountDeletionReceipts => Set<AccountDeletionReceipt>();
@@ -39,7 +42,7 @@ public sealed class WorkoutBuddyDbContext(DbContextOptions<WorkoutBuddyDbContext
         {
             entity.HasKey(data => data.UserId);
             entity.Property(data => data.UserId).HasMaxLength(450);
-            entity.Property(data => data.PayloadJson).HasColumnType("nvarchar(max)").IsRequired();
+            entity.Property(data => data.PayloadJson).IsRequired();
             entity.HasOne<IdentityUser>().WithMany().HasForeignKey(data => data.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
