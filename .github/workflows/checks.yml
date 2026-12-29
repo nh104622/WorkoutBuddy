@@ -92,8 +92,8 @@ jobs:
           dotnet-version: '10.0.x'
       - run: dotnet tool restore
       - run: dotnet build backend/WorkoutBuddy.Api --configuration Release
-      - name: Test trusted proxy handling
-        run: node --test backend/WorkoutBuddy.Api/forwarded-headers.integration.mjs
+      - name: Test hosting configuration
+        run: node --test backend/WorkoutBuddy.Api/hosting.integration.mjs
       - name: Apply migrations to disposable database
         run: |
           for attempt in {1..30}; do

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -90,4 +91,37 @@ test('only trusted proxies can provide the scheme and rightmost client address',
     assert.equal((await request(address, '192.0.2.99, 198.51.100.1')).status, 503);
     assert.equal((await request(address, '192.0.2.99, 198.51.100.2')).status, 400);
   });
+});
+
+test('invalid certificate configuration fails at startup', async () => {
+  for (const [extra, expected] of [
+    [{ DataProtection__CertificateBase64: 'not-base64!' }, /base-64/i],
+    [{
+      DataProtection__CertificateBase64: 'not-base64!',
+      DataProtection__CertificatePath: join(tmpdir(), 'unused.pfx'),
+    }, /only one Data Protection certificate source/],
+  ]) {
+    const child = spawn('dotnet', [join('bin', 'Release', 'net10.0', 'WorkoutBuddy.Api.dll')], {
+      cwd,
+      env: {
+        ...process.env,
+        ConnectionStrings__DefaultConnection: 'Host=localhost;Database=unused;Username=unused;Password=unused',
+        Database__Provider: 'Postgres',
+        Jwt__SigningKey: 'test-only-random-key-no-production-value-123456',
+        DataProtection__KeyRingPath: tmpdir(),
+        DataProtection__CertificatePassword: 'test-only-password',
+        ...extra,
+      },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let error = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => { error += chunk; });
+    const exitCode = await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+    });
+    assert.notEqual(exitCode, 0);
+    assert.match(error, expected);
+  }
 });

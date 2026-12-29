@@ -35,20 +35,26 @@ if (!string.IsNullOrWhiteSpace(keyRingPath))
 }
 
 var keyCertificatePath = builder.Configuration["DataProtection:CertificatePath"];
+var keyCertificateBase64 = builder.Configuration["DataProtection:CertificateBase64"];
 var keyCertificatePassword = builder.Configuration["DataProtection:CertificatePassword"];
-if (!string.IsNullOrWhiteSpace(keyCertificatePath))
+if (!string.IsNullOrWhiteSpace(keyCertificatePath) && !string.IsNullOrWhiteSpace(keyCertificateBase64))
+{
+    throw new InvalidOperationException("Configure only one Data Protection certificate source.");
+}
+if (!string.IsNullOrWhiteSpace(keyCertificatePath) || !string.IsNullOrWhiteSpace(keyCertificateBase64))
 {
     if (string.IsNullOrWhiteSpace(keyRingPath) || string.IsNullOrEmpty(keyCertificatePassword))
         throw new InvalidOperationException("Configure DataProtection:KeyRingPath and DataProtection:CertificatePassword with the certificate.");
-    var certificate = X509CertificateLoader.LoadPkcs12FromFile(
-        keyCertificatePath, keyCertificatePassword, X509KeyStorageFlags.EphemeralKeySet);
+    var certificate = !string.IsNullOrWhiteSpace(keyCertificatePath)
+        ? X509CertificateLoader.LoadPkcs12FromFile(keyCertificatePath, keyCertificatePassword, X509KeyStorageFlags.EphemeralKeySet)
+        : X509CertificateLoader.LoadPkcs12(Convert.FromBase64String(keyCertificateBase64!), keyCertificatePassword, X509KeyStorageFlags.EphemeralKeySet);
     if (!certificate.HasPrivateKey)
         throw new InvalidOperationException("The Data Protection certificate must contain its private key.");
     dataProtection.ProtectKeysWithCertificate(certificate);
 }
 else if (!string.IsNullOrEmpty(keyCertificatePassword))
 {
-    throw new InvalidOperationException("Configure DataProtection:CertificatePath with the certificate password.");
+    throw new InvalidOperationException("Configure a Data Protection certificate with the certificate password.");
 }
 
 var databaseProvider = builder.Configuration["Database:Provider"] ?? "SqlServer";
