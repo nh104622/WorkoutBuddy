@@ -23,7 +23,8 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           SHA: ${{ github.sha }}
         run: |
-          image="ghcr.io/${OWNER,,}/workoutbuddy-api:${SHA}"
-          docker build --pull --tag "$image" backend/WorkoutBuddy.Api
+          image="ghcr.io/${OWNER,,}/workoutbuddy-staging-api:${SHA}"
+          # Avoid creating an unlinked package from a first-push attestation manifest.
+          docker build --pull --provenance=false --tag "$image" backend/WorkoutBuddy.Api
           docker push "$image"
           echo "Published image: $image" >> "$GITHUB_STEP_SUMMARY"
