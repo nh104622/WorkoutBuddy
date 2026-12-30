@@ -1,0 +1,32 @@
+<policies>
+  <inbound>
+    <base />
+    <set-variable name="user-authorization" value="@(context.Request.Headers.GetValueOrDefault(&quot;Authorization&quot;, &quot;&quot;))" />
+    <authentication-managed-identity resource="{{gateway-backend-resource}}" output-token-variable-name="gateway-token" ignore-error="false" />
+    <set-header name="X-WorkoutBuddy-Gateway-Token" exists-action="override">
+      <value>@((string)context.Variables["gateway-token"])</value>
+    </set-header>
+    <choose>
+      <when condition="@(!string.IsNullOrEmpty((string)context.Variables[&quot;user-authorization&quot;]))">
+        <set-header name="Authorization" exists-action="override">
+          <value>@((string)context.Variables["user-authorization"])</value>
+        </set-header>
+      </when>
+      <otherwise>
+        <set-header name="Authorization" exists-action="delete" />
+      </otherwise>
+    </choose>
+    <set-header name="X-WorkoutBuddy-Client-IP" exists-action="override">
+      <value>@(context.Request.IpAddress)</value>
+    </set-header>
+  </inbound>
+  <backend>
+    <base />
+  </backend>
+  <outbound>
+    <base />
+  </outbound>
+  <on-error>
+    <base />
+  </on-error>
+</policies>

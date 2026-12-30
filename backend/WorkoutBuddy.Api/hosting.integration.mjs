@@ -20,7 +20,7 @@ async function unusedPort() {
   return port;
 }
 
-async function runApi(proxy, run) {
+async function runApi(proxy, run, extra = {}) {
   const port = await unusedPort();
   const address = `http://127.0.0.1:${port}`;
   const child = spawn('dotnet', [join('bin', 'Release', 'net10.0', 'WorkoutBuddy.Api.dll')], {
@@ -34,6 +34,7 @@ async function runApi(proxy, run) {
       Database__Provider: 'Postgres',
       Jwt__SigningKey: 'test-only-random-key-no-production-value-123456',
       ...(proxy ? { ForwardedHeaders__KnownProxies__0: proxy } : {}),
+      ...extra,
     },
     stdio: 'ignore',
   });
@@ -91,6 +92,71 @@ test('only trusted proxies can provide the scheme and rightmost client address',
     assert.equal((await request(address, '192.0.2.99, 198.51.100.1')).status, 503);
     assert.equal((await request(address, '192.0.2.99, 198.51.100.2')).status, 400);
   });
+});
+
+test('gateway mode rejects missing and forged gateway credentials', async () => {
+  await runApi(null, async (address) => {
+    for (const headers of [
+      {},
+      { 'X-WorkoutBuddy-Client-IP': '198.51.100.1' },
+      {
+        'X-WorkoutBuddy-Client-IP': '198.51.100.1',
+        'X-WorkoutBuddy-Gateway-Token': 'not-a-token',
+      },
+      {
+        'X-WorkoutBuddy-Client-IP': '198.51.100.1',
+        Authorization: 'Bearer not-a-gateway-token',
+      },
+    ]) {
+      const response = await fetch(`${address}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: '{}',
+        redirect: 'manual',
+      });
+      assert.equal(response.status, 401);
+    }
+    assert.equal((await fetch(`${address}/health`, { redirect: 'manual' })).status, 307);
+  }, {
+    Gateway__Enabled: 'true',
+    Gateway__TenantId: '00000000-0000-0000-0000-000000000001',
+    Gateway__Audience: '00000000-0000-0000-0000-000000000002',
+    Gateway__PrincipalId: '00000000-0000-0000-0000-000000000003',
+  });
+});
+
+test('gateway mode rejects incomplete configuration and simultaneous proxy trust', async () => {
+  const gateway = {
+    Gateway__Enabled: 'true',
+    Gateway__TenantId: '00000000-0000-0000-0000-000000000001',
+    Gateway__Audience: '00000000-0000-0000-0000-000000000002',
+    Gateway__PrincipalId: '00000000-0000-0000-0000-000000000003',
+  };
+  for (const [extra, expected] of [
+    [{ Gateway__Enabled: 'true' }, /Gateway:TenantId/],
+    [{ ...gateway, ForwardedHeaders__KnownProxies__0: '127.0.0.1' }, /cannot be combined/],
+  ]) {
+    const child = spawn('dotnet', [join('bin', 'Release', 'net10.0', 'WorkoutBuddy.Api.dll')], {
+      cwd,
+      env: {
+        ...process.env,
+        ConnectionStrings__DefaultConnection: 'Host=localhost;Database=unused;Username=unused;Password=unused',
+        Database__Provider: 'Postgres',
+        Jwt__SigningKey: 'test-only-random-key-no-production-value-123456',
+        ...extra,
+      },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let error = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => { error += chunk; });
+    const exitCode = await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+    });
+    assert.notEqual(exitCode, 0);
+    assert.match(error, expected);
+  }
 });
 
 test('invalid certificate configuration fails at startup', async () => {

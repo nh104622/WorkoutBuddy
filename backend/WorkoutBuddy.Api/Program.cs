@@ -3,6 +3,7 @@ using System.Security.Claims;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
@@ -23,6 +24,16 @@ var signingKey = builder.Configuration["Jwt:SigningKey"];
 if (string.IsNullOrWhiteSpace(signingKey) || System.Text.Encoding.UTF8.GetByteCount(signingKey) < 32)
 {
     throw new InvalidOperationException("Configure Jwt:SigningKey with at least 32 bytes.");
+}
+
+var gatewayEnabled = builder.Configuration.GetValue<bool>("Gateway:Enabled");
+var gatewayTenant = builder.Configuration["Gateway:TenantId"];
+var gatewayAudience = builder.Configuration["Gateway:Audience"];
+var gatewayPrincipal = builder.Configuration["Gateway:PrincipalId"];
+if (gatewayEnabled && (!Guid.TryParse(gatewayTenant, out _) || !Guid.TryParse(gatewayAudience, out _)
+    || !Guid.TryParse(gatewayPrincipal, out _)))
+{
+    throw new InvalidOperationException("Configure Gateway:TenantId, Gateway:Audience and Gateway:PrincipalId as GUIDs.");
 }
 
 var dataProtection = builder.Services.AddDataProtection().SetApplicationName("WorkoutBuddy.Api");
@@ -88,8 +99,9 @@ builder.Services
     .AddSignInManager()
     .AddDefaultTokenProviders();
 
-builder.Services
-    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+var authentication = builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme);
+authentication
     .AddJwtBearer(options =>
     {
         options.TokenValidationParameters = new TokenValidationParameters
@@ -120,6 +132,42 @@ builder.Services
             },
         };
     });
+if (gatewayEnabled)
+{
+    authentication.AddJwtBearer("Gateway", options =>
+    {
+        options.Authority = $"https://login.microsoftonline.com/{gatewayTenant}/v2.0";
+        options.MapInboundClaims = false;
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidAudience = gatewayAudience,
+            ValidateAudience = true,
+            ValidateIssuer = true,
+            ValidateIssuerSigningKey = true,
+            ValidateLifetime = true,
+            ClockSkew = TimeSpan.FromSeconds(30),
+        };
+        options.Events = new JwtBearerEvents
+        {
+            OnMessageReceived = context =>
+            {
+                var values = context.Request.Headers["X-WorkoutBuddy-Gateway-Token"];
+                if (values.Count != 1 || string.IsNullOrWhiteSpace(values[0]))
+                    context.NoResult();
+                else
+                    context.Token = values[0];
+                return Task.CompletedTask;
+            },
+            OnTokenValidated = context =>
+            {
+                if (context.Principal?.FindFirstValue("oid") != gatewayPrincipal
+                    || context.Principal?.FindFirstValue("ver") != "2.0")
+                    context.Fail("The gateway identity is not authorized.");
+                return Task.CompletedTask;
+            },
+        };
+    });
+}
 builder.Services.AddAuthorization();
 builder.Services.AddScoped<TokenService>();
 builder.Services.AddScoped<FitnessSyncService>();
@@ -164,6 +212,10 @@ builder.Services.AddCors(options =>
 var trustedProxies = builder.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? [];
 var trustedNetworks = builder.Configuration.GetSection("ForwardedHeaders:KnownNetworks").Get<string[]>() ?? [];
 var useForwardedHeaders = trustedProxies.Length > 0 || trustedNetworks.Length > 0;
+if (gatewayEnabled && useForwardedHeaders)
+{
+    throw new InvalidOperationException("Gateway authentication cannot be combined with forwarded header proxy trust.");
+}
 if (useForwardedHeaders)
 {
     builder.Services.Configure<ForwardedHeadersOptions>(options =>
@@ -189,6 +241,32 @@ if (useForwardedHeaders)
 
 var app = builder.Build();
 
+if (gatewayEnabled)
+{
+    app.Use(async (context, next) =>
+    {
+        // Container Apps probes the health endpoint directly, without gateway credentials.
+        if (HttpMethods.IsGet(context.Request.Method) && context.Request.Path == "/health")
+        {
+            await next();
+            return;
+        }
+
+        var result = await context.AuthenticateAsync("Gateway");
+        var addresses = context.Request.Headers["X-WorkoutBuddy-Client-IP"];
+        if (!result.Succeeded || addresses.Count != 1 || !IPAddress.TryParse(addresses[0], out var address))
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return;
+        }
+
+        context.Request.Headers.Remove("X-WorkoutBuddy-Gateway-Token");
+        context.Request.Headers.Remove("X-WorkoutBuddy-Client-IP");
+        context.Connection.RemoteIpAddress = address;
+        context.Request.Scheme = Uri.UriSchemeHttps;
+        await next();
+    });
+}
 if (useForwardedHeaders)
 {
     app.UseForwardedHeaders();
