@@ -6,6 +6,7 @@ COPY . ./
 RUN dotnet publish WorkoutBuddy.Gateway.csproj --configuration Release --no-restore --output /app/publish
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0.16 AS runtime
+LABEL org.opencontainers.image.source="https://github.com/nh104622/WorkoutBuddy"
 WORKDIR /app
 COPY --from=build /app/publish ./
 USER $APP_UID
