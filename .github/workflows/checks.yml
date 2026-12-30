@@ -119,3 +119,7 @@ jobs:
           done
           if [ "$ready" != true ]; then echo "API failed to start"; exit 1; fi
           node --test --test-concurrency=1 backend/WorkoutBuddy.Api/account-email.integration.mjs backend/WorkoutBuddy.Api/account-deletion.integration.mjs
+      - name: Test encrypted account keys across restarts
+        env:
+          WORKOUTBUDDY_TEST_DATABASE_DISPOSABLE: 'true'
+        run: node --test backend/WorkoutBuddy.Api/account-keyring.integration.mjs
