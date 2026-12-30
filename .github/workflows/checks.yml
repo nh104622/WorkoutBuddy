@@ -58,6 +58,19 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  gateway:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet build backend/WorkoutBuddy.Gateway/WorkoutBuddy.Gateway.csproj --configuration Release
+      - run: node --test backend/WorkoutBuddy.Gateway/gateway.integration.mjs
+
   api-integration:
     runs-on: ubuntu-latest
     timeout-minutes: 10
